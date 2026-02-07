@@ -1,7 +1,4 @@
-version: '3.8'
-
 services:
-  # PostgreSQL Database
   postgres:
     image: postgres:15-alpine
     container_name: heyatlas-postgres
@@ -20,7 +17,6 @@ services:
       timeout: 5s
       retries: 5
 
-  # Redis (Cache + Message Queue)
   redis:
     image: redis:7-alpine
     container_name: heyatlas-redis
@@ -34,11 +30,10 @@ services:
       timeout: 5s
       retries: 5
 
-  # API Gateway
   gateway:
     build:
-      context: ./services/gateway
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/gateway/Dockerfile
     container_name: heyatlas-gateway
     ports:
       - "8000:8000"
@@ -52,19 +47,14 @@ services:
         condition: service_healthy
       redis:
         condition: service_healthy
-      trip-service:
-        condition: service_started
-      booking-service:
-        condition: service_started
     volumes:
-      - ./services/gateway:/app
-    command: uvicorn main:app --host 0.0.0.0 --port 8000 --reload
+      - ./services/gateway:/app/service
+      - ./shared:/app/shared
 
-  # Trip Service (Planning Brain)
   trip-service:
     build:
-      context: ./services/trip-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/trip-service/Dockerfile
     container_name: heyatlas-trip-service
     ports:
       - "8001:8001"
@@ -78,14 +68,13 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ./services/trip-service:/app
-    command: uvicorn main:app --host 0.0.0.0 --port 8001 --reload
+      - ./services/trip-service:/app/service
+      - ./shared:/app/shared
 
-  # Booking Service (Execution Engine)
   booking-service:
     build:
-      context: ./services/booking-service
-      dockerfile: Dockerfile
+      context: .
+      dockerfile: services/booking-service/Dockerfile
     container_name: heyatlas-booking-service
     ports:
       - "8002:8002"
@@ -99,8 +88,8 @@ services:
       redis:
         condition: service_healthy
     volumes:
-      - ./services/booking-service:/app
-    command: uvicorn main:app --host 0.0.0.0 --port 8002 --reload
+      - ./services/booking-service:/app/service
+      - ./shared:/app/shared
 
 volumes:
   postgres_data:
