@@ -82,6 +82,7 @@ services:
       - DATABASE_URL=postgresql://heyatlas_user:heyatlas_dev_password@postgres:5432/heyatlas
       - REDIS_URL=redis://redis:6379
       - RETELL_API_KEY=${RETELL_API_KEY}
+      - RETELL_AGENT_ID=${RETELL_AGENT_ID}
     depends_on:
       postgres:
         condition: service_healthy
