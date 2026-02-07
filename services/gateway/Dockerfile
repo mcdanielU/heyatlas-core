@@ -8,14 +8,14 @@ RUN apt-get update && apt-get install -y \
     && rm -rf /var/lib/apt/lists/*
 
 # Copy requirements and install Python dependencies
-COPY requirements.txt .
+COPY services/gateway/requirements.txt .
 RUN pip install --no-cache-dir -r requirements.txt
 
 # Copy shared models
-COPY ../../shared /app/shared
+COPY shared /app/shared
 
 # Copy service code
-COPY . .
+COPY services/gateway/*.py .
 
 # Expose port
 EXPOSE 8000
