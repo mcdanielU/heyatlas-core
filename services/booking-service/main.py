@@ -25,6 +25,7 @@ bookings_db: Dict[str, Dict[str, Any]] = {}
 
 RETELL_API_KEY = os.getenv("RETELL_API_KEY")
 RETELL_AGENT_ID = os.getenv("RETELL_AGENT_ID")
+RETELL_PHONE_NUMBER = os.getenv("RETELL_PHONE_NUMBER")
 RETELL_BASE_URL = "https://api.retellai.com"
 
 
@@ -171,7 +172,6 @@ async def retell_webhook(request: Request):
 # ============================================================================
 # Retell AI Integration
 # ============================================================================
-
 async def initiate_retell_call(booking: Dict[str, Any]) -> Dict[str, Any]:
     """
     Initiate a phone call via Retell AI.
@@ -183,9 +183,6 @@ async def initiate_retell_call(booking: Dict[str, Any]) -> Dict[str, Any]:
     if not RETELL_API_KEY or not RETELL_AGENT_ID:
         raise Exception("Retell API key or Agent ID not configured")
     
-    # Build call instructions
-    call_instructions = build_call_instructions(booking)
-    
     # Make API call to Retell
     async with httpx.AsyncClient(timeout=30.0) as client:
         response = await client.post(
@@ -196,39 +193,15 @@ async def initiate_retell_call(booking: Dict[str, Any]) -> Dict[str, Any]:
             },
             json={
                 "agent_id": RETELL_AGENT_ID,
+                "from_number": RETELL_PHONE_NUMBER,
                 "to_number": booking["venue_phone"],
-                "from_number": None,  # Retell provides a number
-                "metadata": {
-                    "booking_id": booking["id"],
-                    "venue_name": booking["venue_name"],
-                    "booking_date": booking["booking_date"],
-                    "booking_time": booking["booking_time"],
-                    "party_size": booking["party_size"],
-                    "customer_name": booking["customer_name"],
-                    "customer_phone": booking["customer_phone"]
-                },
-                "dynamic_variables": [
-                    {
-                        "name": "customer_name",
-                        "value": booking["customer_name"]
-                    },
-                    {
-                        "name": "party_size",
-                        "value": str(booking["party_size"])
-                    },
-                    {
-                        "name": "date",
-                        "value": booking["booking_date"]
-                    },
-                    {
-                        "name": "time",
-                        "value": booking["booking_time"]
-                    },
-                    {
-                        "name": "customer_phone",
-                        "value": booking["customer_phone"]
-                    }
-                ]
+                "retell_llm_dynamic_variables": {
+                    "customer_name": str(booking["customer_name"]),
+                    "party_size": str(booking["party_size"]),
+                    "date": str(booking["booking_date"]),
+                    "time": str(booking["booking_time"]),
+                    "customer_phone": str(booking["customer_phone"])
+                }
             }
         )
         
@@ -240,7 +213,6 @@ async def initiate_retell_call(booking: Dict[str, Any]) -> Dict[str, Any]:
             "call_id": result.get("call_id"),
             "status": result.get("status")
         }
-
 
 def build_call_instructions(booking: Dict[str, Any]) -> str:
     """Build natural language instructions for the AI agent."""
