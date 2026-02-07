@@ -1,47 +1,27 @@
 """
-API Gateway - Entry point for all HeyAtlas requests.
-
-Handles:
-- Request routing to appropriate services
-- Authentication (coming soon)
-- Rate limiting (coming soon)
-- Request validation
+API Gateway - Entry point for all HeyAtlas requests
 """
 
-from fastapi import FastAPI, HTTPException, Depends
-from fastapi.middleware.cors import CORSMiddleware
+from fastapi import FastAPI, HTTPException
 from datetime import datetime
 import httpx
 import os
+import traceback
 
-# Import shared models
-import sys
-sys.path.append('/app/../..')
-from shared.models import HealthResponse, ErrorResponse
+from shared.models import HealthResponse
 
 app = FastAPI(
     title="HeyAtlas API Gateway",
-    description="Entry point for HeyAtlas travel planning and booking",
+    description="Central routing for HeyAtlas microservices",
     version="0.1.0"
 )
 
-# CORS middleware for frontend
-app.add_middleware(
-    CORSMiddleware,
-    allow_origins=["*"],  # Restrict in production
-    allow_credentials=True,
-    allow_methods=["*"],
-    allow_headers=["*"],
-)
-
-# Service URLs
-TRIP_SERVICE_URL = os.getenv("TRIP_SERVICE_URL", "http://localhost:8001")
-BOOKING_SERVICE_URL = os.getenv("BOOKING_SERVICE_URL", "http://localhost:8002")
+TRIP_SERVICE_URL = os.getenv("TRIP_SERVICE_URL", "http://trip-service:8001")
+BOOKING_SERVICE_URL = os.getenv("BOOKING_SERVICE_URL", "http://booking-service:8002")
 
 
 @app.get("/", response_model=HealthResponse)
 async def root():
-    """Root endpoint - API Gateway status."""
     return {
         "status": "healthy",
         "service": "api-gateway",
@@ -51,7 +31,6 @@ async def root():
 
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
-    """Health check endpoint."""
     return {
         "status": "healthy",
         "service": "api-gateway",
@@ -62,117 +41,117 @@ async def health_check():
 @app.get("/health/all")
 async def health_check_all():
     """Check health of all services."""
-    services = {
+    health_status = {
         "gateway": "healthy",
-        "trip-service": "unknown",
-        "booking-service": "unknown"
-    }
-    
-    # Check Trip Service
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{TRIP_SERVICE_URL}/health", timeout=2.0)
-            if response.status_code == 200:
-                services["trip-service"] = "healthy"
-            else:
-                services["trip-service"] = "unhealthy"
-    except Exception as e:
-        services["trip-service"] = f"error: {str(e)}"
-    
-    # Check Booking Service
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{BOOKING_SERVICE_URL}/health", timeout=2.0)
-            if response.status_code == 200:
-                services["booking-service"] = "healthy"
-            else:
-                services["booking-service"] = "unhealthy"
-    except Exception as e:
-        services["booking-service"] = f"error: {str(e)}"
-    
-    return {
-        "status": "healthy" if all(v == "healthy" for v in services.values()) else "degraded",
-        "services": services,
+        "trip_service": "unknown",
+        "booking_service": "unknown",
         "timestamp": datetime.utcnow()
     }
+    
+    async with httpx.AsyncClient(timeout=5.0) as client:
+        try:
+            response = await client.get(f"{TRIP_SERVICE_URL}/health")
+            health_status["trip_service"] = "healthy" if response.status_code == 200 else "unhealthy"
+        except Exception as e:
+            health_status["trip_service"] = f"error: {str(e)}"
+        
+        try:
+            response = await client.get(f"{BOOKING_SERVICE_URL}/health")
+            health_status["booking_service"] = "healthy" if response.status_code == 200 else "unhealthy"
+        except Exception as e:
+            health_status["booking_service"] = f"error: {str(e)}"
+    
+    return health_status
 
-
-# Trip endpoints (proxy to trip-service)
 
 @app.post("/trips")
-async def create_trip(trip_data: dict):
-    """
-    Create a new trip and generate itinerary.
-    Proxies to Trip Service.
-    """
-    try:
-        async with httpx.AsyncClient() as client:
+async def create_trip(request_data: dict):
+    """Proxy trip creation to Trip Service."""
+    print(f"🚀 Gateway received trip request for {request_data.get('destination')}")
+    print(f"📍 Forwarding to: {TRIP_SERVICE_URL}/trips")
+    
+    async with httpx.AsyncClient(timeout=120.0) as client:
+        try:
             response = await client.post(
                 f"{TRIP_SERVICE_URL}/trips",
-                json=trip_data,
-                timeout=30.0
+                json=request_data
             )
-            response.raise_for_status()
+            print(f"✅ Trip service responded with status {response.status_code}")
             return response.json()
-    except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Trip service error: {str(e)}")
+            
+        except httpx.TimeoutException as e:
+            print(f"⏱️ Timeout error: {str(e)}")
+            raise HTTPException(status_code=504, detail="Trip service timeout - itinerary generation taking too long")
+            
+        except httpx.ConnectError as e:
+            print(f"🔌 Connection error: {str(e)}")
+            raise HTTPException(status_code=503, detail="Cannot connect to trip service")
+            
+        except Exception as e:
+            print(f"❌ Unexpected error: {str(e)}")
+            print(f"📋 Full traceback:")
+            traceback.print_exc()
+            raise HTTPException(status_code=500, detail=f"Trip service error: {str(e)}")
 
 
 @app.get("/trips/{trip_id}")
 async def get_trip(trip_id: str):
-    """
-    Get trip details by ID.
-    Proxies to Trip Service.
-    """
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{TRIP_SERVICE_URL}/trips/{trip_id}",
-                timeout=10.0
-            )
-            response.raise_for_status()
+    """Proxy trip retrieval to Trip Service."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            response = await client.get(f"{TRIP_SERVICE_URL}/trips/{trip_id}")
+            if response.status_code == 404:
+                raise HTTPException(status_code=404, detail="Trip not found")
             return response.json()
-    except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Trip service error: {str(e)}")
+        except HTTPException:
+            raise
+        except Exception as e:
+            print(f"❌ Error getting trip: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Trip service error: {str(e)}")
 
 
-# Booking endpoints (proxy to booking-service)
+@app.get("/trips")
+async def list_trips(user_id: str = None):
+    """Proxy trip listing to Trip Service."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            params = {"user_id": user_id} if user_id else {}
+            response = await client.get(f"{TRIP_SERVICE_URL}/trips", params=params)
+            return response.json()
+        except Exception as e:
+            print(f"❌ Error listing trips: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Trip service error: {str(e)}")
+
 
 @app.post("/bookings")
-async def create_booking(booking_data: dict):
-    """
-    Create a new booking and initiate phone call.
-    Proxies to Booking Service.
-    """
-    try:
-        async with httpx.AsyncClient() as client:
+async def create_booking(request_data: dict):
+    """Proxy booking creation to Booking Service."""
+    async with httpx.AsyncClient(timeout=30.0) as client:
+        try:
             response = await client.post(
                 f"{BOOKING_SERVICE_URL}/bookings",
-                json=booking_data,
-                timeout=30.0
+                json=request_data
             )
-            response.raise_for_status()
             return response.json()
-    except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Booking service error: {str(e)}")
+        except Exception as e:
+            print(f"❌ Error creating booking: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Booking service error: {str(e)}")
 
 
 @app.get("/bookings/{booking_id}")
 async def get_booking(booking_id: str):
-    """
-    Get booking details and status.
-    Proxies to Booking Service.
-    """
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(
-                f"{BOOKING_SERVICE_URL}/bookings/{booking_id}",
-                timeout=10.0
-            )
-            response.raise_for_status()
+    """Proxy booking retrieval to Booking Service."""
+    async with httpx.AsyncClient(timeout=10.0) as client:
+        try:
+            response = await client.get(f"{BOOKING_SERVICE_URL}/bookings/{booking_id}")
+            if response.status_code == 404:
+                raise HTTPException(status_code=404, detail="Booking not found")
             return response.json()
-    except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Booking service error: {str(e)}")
+        except HTTPException:
+            raise
+        except Exception as e:
+            print(f"❌ Error getting booking: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Booking service error: {str(e)}")
 
 
 if __name__ == "__main__":

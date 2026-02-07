@@ -3,7 +3,9 @@ DeepSeek LLM Client for itinerary generation.
 """
 
 import os
-from typing import Dict, Any, List
+import json
+import re
+from typing import Dict, Any
 from openai import OpenAI
 
 class DeepSeekClient:
@@ -14,7 +16,6 @@ class DeepSeekClient:
         self.base_url = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
         self.model = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
         
-        # DeepSeek API is OpenAI-compatible
         self.client = OpenAI(
             api_key=self.api_key,
             base_url=self.base_url
@@ -28,46 +29,106 @@ class DeepSeekClient:
         num_travelers: int,
         preferences: Dict[str, Any]
     ) -> Dict[str, Any]:
-        """
-        Generate a detailed trip itinerary using DeepSeek.
+        """Generate a detailed trip itinerary using DeepSeek."""
         
-        Args:
-            destination: Where the user is traveling
-            start_date: Trip start date (YYYY-MM-DD)
-            end_date: Trip end date (YYYY-MM-DD)
-            num_travelers: Number of people traveling
-            preferences: User preferences (interests, budget, dietary restrictions, etc.)
-        
-        Returns:
-            Structured itinerary as a dictionary
-        """
         prompt = self._build_itinerary_prompt(
             destination, start_date, end_date, num_travelers, preferences
         )
         
-        response = self.client.chat.completions.create(
-            model=self.model,
-            messages=[
+        max_retries = 3
+        for attempt in range(max_retries):
+            try:
+                response = self.client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "You are an expert travel planner. Generate detailed, practical itineraries in valid JSON format. Ensure all strings are properly escaped and JSON is valid."
+                        },
+                        {
+                            "role": "user",
+                            "content": prompt
+                        }
+                    ],
+                    temperature=0.7,
+                    max_tokens=4000
+                )
+                
+                # Get response content
+                itinerary_text = response.choices[0].message.content
+                
+                # Try to extract JSON if wrapped in markdown
+                if "```json" in itinerary_text:
+                    json_match = re.search(r'```json\s*(\{.*?\})\s*```', itinerary_text, re.DOTALL)
+                    if json_match:
+                        itinerary_text = json_match.group(1)
+                elif "```" in itinerary_text:
+                    json_match = re.search(r'```\s*(\{.*?\})\s*```', itinerary_text, re.DOTALL)
+                    if json_match:
+                        itinerary_text = json_match.group(1)
+                
+                # Parse JSON
+                itinerary = json.loads(itinerary_text)
+                
+                print(f"✅ Successfully parsed itinerary with {len(itinerary.get('days', []))} days")
+                return itinerary
+                
+            except json.JSONDecodeError as e:
+                print(f"⚠️ JSON parse error on attempt {attempt + 1}/{max_retries}: {str(e)}")
+                if attempt == max_retries - 1:
+                    # Last attempt failed, return a basic itinerary
+                    print("❌ All attempts failed, returning basic itinerary")
+                    return self._create_fallback_itinerary(destination, start_date, end_date, num_travelers)
+                continue
+            
+            except Exception as e:
+                print(f"❌ Error generating itinerary: {str(e)}")
+                raise
+        
+        return self._create_fallback_itinerary(destination, start_date, end_date, num_travelers)
+    
+    def _create_fallback_itinerary(self, destination: str, start_date: str, end_date: str, num_travelers: int) -> Dict[str, Any]:
+        """Create a basic fallback itinerary when JSON parsing fails."""
+        from datetime import datetime, timedelta
+        
+        start = datetime.fromisoformat(start_date)
+        end = datetime.fromisoformat(end_date)
+        num_days = (end - start).days + 1
+        
+        return {
+            "overview": {
+                "destination": destination,
+                "duration_days": num_days,
+                "best_for": f"{num_travelers} travelers exploring {destination}",
+                "total_estimated_cost": "$1000-1500 per person"
+            },
+            "days": [
                 {
-                    "role": "system",
-                    "content": "You are an expert travel planner. Generate detailed, practical itineraries in JSON format."
-                },
-                {
-                    "role": "user",
-                    "content": prompt
+                    "day_number": i,
+                    "date": (start + timedelta(days=i-1)).strftime("%Y-%m-%d"),
+                    "theme": f"Day {i} in {destination}",
+                    "meals": [
+                        {
+                            "time": "12:00 PM",
+                            "type": "lunch",
+                            "restaurant_name": f"Local Restaurant {i}",
+                            "phone": "+1-555-0100",
+                            "booking_required": True
+                        },
+                        {
+                            "time": "7:00 PM",
+                            "type": "dinner",
+                            "restaurant_name": f"Evening Dining {i}",
+                            "phone": "+1-555-0200",
+                            "booking_required": True
+                        }
+                    ]
                 }
+                for i in range(1, num_days + 1)
             ],
-            temperature=0.7,
-            max_tokens=4000,
-            response_format={"type": "json_object"}  # Force JSON response
-        )
-        
-        # Parse the response
-        import json
-        itinerary_json = response.choices[0].message.content
-        itinerary = json.loads(itinerary_json)
-        
-        return itinerary
+            "bookable_venues": [],
+            "note": "This is a basic itinerary. AI generation encountered an error. Please try again."
+        }
     
     def _build_itinerary_prompt(
         self,
@@ -79,7 +140,6 @@ class DeepSeekClient:
     ) -> str:
         """Build the prompt for DeepSeek."""
         
-        # Extract preferences
         interests = preferences.get("interests", [])
         budget = preferences.get("budget", "moderate")
         dietary_restrictions = preferences.get("dietary_restrictions", [])
@@ -93,38 +153,32 @@ class DeepSeekClient:
 - Dietary restrictions: {', '.join(dietary_restrictions) if dietary_restrictions else 'none'}
 - Pace: {pace}
 
-**Requirements:**
-1. Provide a day-by-day breakdown
-2. Include 3 meals per day with restaurant names and phone numbers for booking
-3. Suggest 2-3 activities per day based on interests
-4. Include approximate timing for each activity
-5. Add transportation notes between locations
-6. Include insider tips and local recommendations
+**CRITICAL: Return ONLY valid JSON. No markdown, no code blocks, no explanations. Just pure JSON.**
 
-**Format as JSON:**
+**Format:**
 {{
   "overview": {{
     "destination": "{destination}",
     "duration_days": <number>,
-    "best_for": "<who this itinerary is perfect for>",
-    "total_estimated_cost": "<range in USD>"
+    "best_for": "<description>",
+    "total_estimated_cost": "<range>"
   }},
   "days": [
     {{
       "day_number": 1,
       "date": "{start_date}",
-      "theme": "<day theme>",
+      "theme": "<theme>",
       "activities": [
         {{
           "time": "9:00 AM",
           "type": "activity",
-          "name": "<activity name>",
-          "description": "<brief description>",
-          "duration_minutes": <number>,
+          "name": "<name>",
+          "description": "<description>",
+          "duration_minutes": 120,
           "location": "<address>",
-          "cost_usd": "<estimated cost>",
-          "booking_required": <true/false>,
-          "insider_tip": "<local tip>"
+          "cost_usd": "$20",
+          "booking_required": false,
+          "insider_tip": "<tip>"
         }}
       ],
       "meals": [
@@ -133,31 +187,31 @@ class DeepSeekClient:
           "type": "lunch",
           "restaurant_name": "<name>",
           "cuisine": "<type>",
-          "phone": "<phone number with country code>",
-          "address": "<full address>",
-          "why_visit": "<what makes it special>",
-          "must_try_dish": "<signature dish>",
-          "avg_cost_per_person": "<USD>",
-          "booking_required": <true/false>
+          "phone": "<phone with country code>",
+          "address": "<address>",
+          "why_visit": "<reason>",
+          "must_try_dish": "<dish>",
+          "avg_cost_per_person": "$30",
+          "booking_required": true
         }}
       ],
-      "transportation_notes": "<how to get around this day>",
-      "evening_suggestion": "<optional evening activity>"
+      "transportation_notes": "<notes>",
+      "evening_suggestion": "<suggestion>"
     }}
   ],
   "bookable_venues": [
     {{
-      "name": "<venue name>",
-      "type": "restaurant|activity|tour",
-      "phone": "<phone with country code>",
-      "recommended_date": "<YYYY-MM-DD>",
-      "recommended_time": "<HH:MM>",
+      "name": "<venue>",
+      "type": "restaurant",
+      "phone": "<phone>",
+      "recommended_date": "{start_date}",
+      "recommended_time": "19:00",
       "party_size": {num_travelers},
-      "priority": "high|medium|low"
+      "priority": "high"
     }}
   ],
-  "packing_tips": ["<tip 1>", "<tip 2>"],
-  "local_customs": ["<custom 1>", "<custom 2>"],
+  "packing_tips": ["<tip>"],
+  "local_customs": ["<custom>"],
   "emergency_contacts": {{
     "embassy": "<phone>",
     "police": "<number>",
@@ -165,10 +219,9 @@ class DeepSeekClient:
   }}
 }}
 
-Make it detailed, practical, and exciting!"""
+Include 2-3 activities and 2-3 meals per day. Make it detailed and practical!"""
         
         return prompt
 
 
-# Singleton instance
 deepseek_client = DeepSeekClient()
