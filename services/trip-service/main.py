@@ -3,160 +3,429 @@ Trip Service - The Planning Brain
 
 Handles:
 - Trip itinerary generation using DeepSeek LLM
-- Trip optimization
-- Preference learning
-- Restaurant/activity recommendations
+- Trip CRUD with PostgreSQL persistence
+- AI-powered recommendations based on preferences
 """
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks
-from datetime import datetime
-from typing import Dict, Any, Optional
+import json
 import os
 import uuid
+import logging
+from datetime import datetime, timezone, timedelta
+from typing import Dict, Any, Optional, List
 
-# Import shared models
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends
+from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, update
+from openai import AsyncOpenAI
+
 import sys
 sys.path.append('/app/../..')
-from shared.models import HealthResponse, TripCreate, Trip
+from shared.models import HealthResponse, TripCreate, TripResponse
+from shared.utils.database import get_db_session, engine, Base
+from shared.utils.logging_config import setup_logging, get_logger
+from shared.utils.redis_client import redis_client
+from shared.models.orm import TripORM, UserORM
+from shared.auth import get_current_user
+
+# Setup
+setup_logging("trip-service", os.getenv("LOG_LEVEL", "INFO"))
+logger = get_logger("trip-service")
 
 app = FastAPI(
     title="HeyAtlas Trip Service",
     description="AI-powered trip planning and itinerary generation",
-    version="0.1.0"
+    version="1.0.0"
 )
 
-# DeepSeek API configuration
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(","),
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+# DeepSeek client (OpenAI-compatible)
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
-DEEPSEEK_BASE_URL = "https://api.deepseek.com/v1"
+DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
+MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "4000"))
+TEMPERATURE = float(os.getenv("DEEPSEEK_TEMPERATURE", "0.7"))
 
-# In-memory storage for MVP (replace with DB later)
-trips_db: Dict[str, Dict[str, Any]] = {}
+deepseek_client: Optional[AsyncOpenAI] = None
+if DEEPSEEK_API_KEY and DEEPSEEK_API_KEY != "your-deepseek-api-key-here":
+    deepseek_client = AsyncOpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL)
 
+
+@app.on_event("startup")
+async def startup():
+    await redis_client.connect()
+    logger.info("Trip service started")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    await redis_client.disconnect()
+    await engine.dispose()
+
+
+# ============================================================================
+# Health Endpoints
+# ============================================================================
 
 @app.get("/", response_model=HealthResponse)
 async def root():
-    """Root endpoint - Trip Service status."""
-    return {
-        "status": "healthy",
-        "service": "trip-service",
-        "timestamp": datetime.utcnow()
-    }
+    return {"status": "healthy", "service": "trip-service", "timestamp": datetime.now(timezone.utc)}
 
 
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
-    """Health check endpoint."""
-    return {
-        "status": "healthy",
-        "service": "trip-service",
-        "timestamp": datetime.utcnow()
-    }
+    return {"status": "healthy", "service": "trip-service", "timestamp": datetime.now(timezone.utc)}
 
+
+# ============================================================================
+# Trip Endpoints
+# ============================================================================
 
 @app.post("/trips")
-async def create_trip(trip_data: TripCreate, background_tasks: BackgroundTasks):
-    """
-    Create a new trip and generate itinerary using DeepSeek.
-    
-    Flow:
-    1. Validate trip data
-    2. Generate itinerary with DeepSeek (async)
-    3. Identify bookable venues (restaurants, activities)
-    4. Return trip with status 'planning'
-    """
-    trip_id = str(uuid.uuid4())
-    
-    # Create trip object
-    trip = {
-        "id": trip_id,
-        "user_id": "test-user-id",  # TODO: Get from auth
+async def create_trip(
+    trip_data: TripCreate,
+    background_tasks: BackgroundTasks,
+    db: AsyncSession = Depends(get_db_session),
+    current_user: dict = Depends(get_current_user),
+):
+    """Create a new trip and generate itinerary using DeepSeek."""
+    trip_id = uuid.uuid4()
+    user_id = current_user["user_id"]
+
+    logger.info("Creating trip", extra={"trip_id": str(trip_id), "destination": trip_data.destination, "user_id": user_id})
+
+    trip = TripORM(
+        id=trip_id,
+        user_id=uuid.UUID(user_id) if user_id else None,
+        destination=trip_data.destination,
+        start_date=trip_data.start_date,
+        end_date=trip_data.end_date,
+        num_travelers=trip_data.num_travelers,
+        preferences=trip_data.preferences.model_dump() if trip_data.preferences else {},
+        status="planning",
+    )
+    db.add(trip)
+    await db.flush()
+
+    # Generate itinerary in background
+    background_tasks.add_task(generate_itinerary, str(trip_id), trip_data)
+
+    logger.info("Trip created, itinerary generation queued", extra={"trip_id": str(trip_id)})
+
+    return {
+        "message": "Trip created successfully. Itinerary is being generated.",
+        "trip_id": str(trip_id),
+        "status": "planning",
         "destination": trip_data.destination,
         "start_date": str(trip_data.start_date),
         "end_date": str(trip_data.end_date),
-        "num_travelers": trip_data.num_travelers,
-        "preferences": trip_data.preferences.dict() if trip_data.preferences else {},
-        "itinerary": None,
-        "status": "planning",
-        "created_at": datetime.utcnow().isoformat(),
-        "updated_at": datetime.utcnow().isoformat()
-    }
-    
-    # Store trip
-    trips_db[trip_id] = trip
-    
-    # Generate itinerary in background (will implement DeepSeek integration next)
-    # background_tasks.add_task(generate_itinerary, trip_id, trip_data)
-    
-    return {
-        "message": "Trip created successfully",
-        "trip_id": trip_id,
-        "status": "planning",
-        "note": "Itinerary generation with DeepSeek coming in next phase"
     }
 
 
 @app.get("/trips/{trip_id}")
-async def get_trip(trip_id: str):
+async def get_trip(trip_id: str, db: AsyncSession = Depends(get_db_session)):
     """Get trip details by ID."""
-    if trip_id not in trips_db:
+    # Try cache first
+    cached = await redis_client.get(f"trip:{trip_id}")
+    if cached:
+        return json.loads(cached)
+
+    result = await db.execute(select(TripORM).where(TripORM.id == uuid.UUID(trip_id)))
+    trip = result.scalar_one_or_none()
+    if not trip:
         raise HTTPException(status_code=404, detail="Trip not found")
-    
-    return trips_db[trip_id]
+
+    trip_data = {
+        "id": str(trip.id),
+        "user_id": str(trip.user_id) if trip.user_id else None,
+        "destination": trip.destination,
+        "start_date": str(trip.start_date),
+        "end_date": str(trip.end_date),
+        "num_travelers": trip.num_travelers,
+        "preferences": trip.preferences,
+        "itinerary": trip.itinerary,
+        "status": trip.status,
+        "created_at": trip.created_at.isoformat() if trip.created_at else None,
+        "updated_at": trip.updated_at.isoformat() if trip.updated_at else None,
+    }
+
+    # Cache for 5 minutes
+    await redis_client.set(f"trip:{trip_id}", json.dumps(trip_data), ex=300)
+    return trip_data
 
 
 @app.get("/trips")
-async def list_trips(user_id: Optional[str] = None):
-    """List all trips, optionally filtered by user."""
+async def list_trips(
+    user_id: Optional[str] = None,
+    status: Optional[str] = None,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """List trips, optionally filtered by user or status."""
+    query = select(TripORM)
     if user_id:
-        return [trip for trip in trips_db.values() if trip["user_id"] == user_id]
-    return list(trips_db.values())
+        query = query.where(TripORM.user_id == uuid.UUID(user_id))
+    if status:
+        query = query.where(TripORM.status == status)
+    query = query.order_by(TripORM.created_at.desc())
+
+    result = await db.execute(query)
+    trips = result.scalars().all()
+
+    return [
+        {
+            "id": str(t.id),
+            "user_id": str(t.user_id) if t.user_id else None,
+            "destination": t.destination,
+            "start_date": str(t.start_date),
+            "end_date": str(t.end_date),
+            "num_travelers": t.num_travelers,
+            "preferences": t.preferences,
+            "itinerary": t.itinerary,
+            "status": t.status,
+            "created_at": t.created_at.isoformat() if t.created_at else None,
+            "updated_at": t.updated_at.isoformat() if t.updated_at else None,
+        }
+        for t in trips
+    ]
 
 
 # ============================================================================
-# DeepSeek Integration (Coming Next)
+# DeepSeek Integration
 # ============================================================================
-
-async def generate_itinerary(trip_id: str, trip_data: TripCreate):
-    """
-    Generate trip itinerary using DeepSeek LLM.
-    
-    This function will:
-    1. Build prompt with trip details and preferences
-    2. Call DeepSeek API
-    3. Parse response into structured itinerary
-    4. Identify bookable venues
-    5. Update trip in database
-    
-    TO BE IMPLEMENTED in Phase 2.
-    """
-    pass
-
 
 def build_itinerary_prompt(trip_data: TripCreate) -> str:
-    """
-    Build prompt for DeepSeek to generate itinerary.
-    
-    TO BE IMPLEMENTED in Phase 2.
-    """
-    pass
+    """Build a detailed prompt for DeepSeek to generate a travel itinerary."""
+    num_days = (trip_data.end_date - trip_data.start_date).days + 1
+    prefs = trip_data.preferences
+
+    prompt = f"""You are an expert travel concierge. Create a detailed {num_days}-day itinerary for a trip to {trip_data.destination}.
+
+Trip Details:
+- Destination: {trip_data.destination}
+- Dates: {trip_data.start_date} to {trip_data.end_date} ({num_days} days)
+- Number of travelers: {trip_data.num_travelers}
+"""
+
+    if prefs:
+        if prefs.interests:
+            prompt += f"- Interests: {', '.join(prefs.interests)}\n"
+        if prefs.budget:
+            prompt += f"- Budget level: {prefs.budget}\n"
+        if prefs.dietary_restrictions:
+            prompt += f"- Dietary restrictions: {', '.join(prefs.dietary_restrictions)}\n"
+        if prefs.mobility:
+            prompt += f"- Mobility needs: {prefs.mobility}\n"
+        if prefs.pace:
+            prompt += f"- Pace preference: {prefs.pace}\n"
+
+    prompt += """
+Return your response as valid JSON with this exact structure:
+{
+  "summary": "A brief 2-3 sentence summary of the trip",
+  "highlights": ["highlight1", "highlight2", "highlight3"],
+  "days": [
+    {
+      "day_number": 1,
+      "date": "YYYY-MM-DD",
+      "title": "Short title for the day",
+      "activities": [
+        {
+          "time": "09:00",
+          "name": "Activity Name",
+          "description": "Brief description",
+          "location": "Address or area",
+          "bookable": false,
+          "estimated_cost": "$XX"
+        }
+      ],
+      "meals": [
+        {
+          "time": "12:00",
+          "name": "Lunch",
+          "cuisine": "Type of cuisine",
+          "restaurant": "Restaurant Name",
+          "location": "Address or area",
+          "bookable": true,
+          "phone": "+1234567890",
+          "estimated_cost": "$XX per person"
+        }
+      ],
+      "notes": "Optional tips for the day"
+    }
+  ],
+  "estimated_total_cost": "$XXX - $XXX per person",
+  "packing_tips": ["tip1", "tip2"],
+  "travel_tips": ["tip1", "tip2"]
+}
+
+Important:
+- Include realistic restaurant names with phone numbers for bookable venues
+- Mark restaurants and key activities as bookable=true
+- Provide estimated costs appropriate to the budget level
+- Ensure activities match the stated interests and pace
+- Return ONLY valid JSON, no markdown or extra text
+"""
+    return prompt
 
 
-async def call_deepseek(prompt: str) -> Dict[str, Any]:
-    """
-    Call DeepSeek API with prompt.
-    
-    TO BE IMPLEMENTED in Phase 2.
-    """
-    pass
+async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
+    """Call DeepSeek API and parse the JSON response."""
+    if not deepseek_client:
+        logger.warning("DeepSeek client not configured, using fallback itinerary")
+        return None
+
+    try:
+        logger.info("Calling DeepSeek API", extra={"model": DEEPSEEK_MODEL})
+        response = await deepseek_client.chat.completions.create(
+            model=DEEPSEEK_MODEL,
+            messages=[
+                {"role": "system", "content": "You are an expert travel planner. Always respond with valid JSON only."},
+                {"role": "user", "content": prompt},
+            ],
+            max_tokens=MAX_TOKENS,
+            temperature=TEMPERATURE,
+        )
+
+        content = response.choices[0].message.content.strip()
+
+        # Strip markdown code fences if present
+        if content.startswith("```"):
+            content = content.split("\n", 1)[1] if "\n" in content else content[3:]
+            if content.endswith("```"):
+                content = content[:-3]
+            content = content.strip()
+
+        itinerary = json.loads(content)
+        logger.info("DeepSeek response parsed successfully")
+        return itinerary
+
+    except json.JSONDecodeError as e:
+        logger.error("Failed to parse DeepSeek response as JSON", extra={"error": str(e)})
+        return None
+    except Exception as e:
+        logger.error("DeepSeek API call failed", extra={"error": str(e)})
+        return None
 
 
-def parse_itinerary_response(response: str) -> Dict[str, Any]:
-    """
-    Parse DeepSeek response into structured itinerary.
-    
-    TO BE IMPLEMENTED in Phase 2.
-    """
-    pass
+def generate_fallback_itinerary(trip_data: TripCreate) -> Dict[str, Any]:
+    """Generate a basic fallback itinerary when DeepSeek is unavailable."""
+    num_days = (trip_data.end_date - trip_data.start_date).days + 1
+    days = []
+
+    for i in range(num_days):
+        day_date = trip_data.start_date + timedelta(days=i)
+        days.append({
+            "day_number": i + 1,
+            "date": str(day_date),
+            "title": f"Day {i + 1} in {trip_data.destination}",
+            "activities": [
+                {
+                    "time": "09:00",
+                    "name": "Morning Exploration",
+                    "description": f"Explore the highlights of {trip_data.destination}",
+                    "location": f"{trip_data.destination} city center",
+                    "bookable": False,
+                    "estimated_cost": "Free - $20",
+                },
+                {
+                    "time": "14:00",
+                    "name": "Afternoon Activity",
+                    "description": "Visit local attractions and cultural sites",
+                    "location": f"{trip_data.destination}",
+                    "bookable": False,
+                    "estimated_cost": "$15 - $40",
+                },
+            ],
+            "meals": [
+                {
+                    "time": "12:00",
+                    "name": "Lunch",
+                    "cuisine": "Local cuisine",
+                    "restaurant": f"Local Restaurant - Day {i + 1}",
+                    "location": f"{trip_data.destination}",
+                    "bookable": True,
+                    "phone": None,
+                    "estimated_cost": "$15 - $30 per person",
+                },
+                {
+                    "time": "19:00",
+                    "name": "Dinner",
+                    "cuisine": "Local cuisine",
+                    "restaurant": f"Evening Dining - Day {i + 1}",
+                    "location": f"{trip_data.destination}",
+                    "bookable": True,
+                    "phone": None,
+                    "estimated_cost": "$25 - $50 per person",
+                },
+            ],
+            "notes": "This is a placeholder itinerary. Configure your DeepSeek API key for AI-generated itineraries.",
+        })
+
+    return {
+        "summary": f"A {num_days}-day trip to {trip_data.destination} for {trip_data.num_travelers} traveler(s).",
+        "highlights": [
+            f"Explore {trip_data.destination}",
+            "Experience local cuisine",
+            "Discover cultural attractions",
+        ],
+        "days": days,
+        "estimated_total_cost": "$50 - $150 per person per day",
+        "packing_tips": ["Comfortable walking shoes", "Weather-appropriate clothing", "Travel adapter"],
+        "travel_tips": ["Learn basic local phrases", "Keep copies of important documents", "Stay hydrated"],
+        "_generated_by": "fallback",
+    }
+
+
+async def generate_itinerary(trip_id: str, trip_data: TripCreate):
+    """Background task: generate itinerary with DeepSeek and store in DB."""
+    from shared.utils.database import get_db
+
+    logger.info("Generating itinerary", extra={"trip_id": trip_id})
+
+    try:
+        prompt = build_itinerary_prompt(trip_data)
+        itinerary = await call_deepseek(prompt)
+
+        if not itinerary:
+            itinerary = generate_fallback_itinerary(trip_data)
+
+        async with get_db() as db:
+            await db.execute(
+                update(TripORM)
+                .where(TripORM.id == uuid.UUID(trip_id))
+                .values(itinerary=itinerary, status="booking")
+            )
+
+        # Invalidate cache
+        await redis_client.delete(f"trip:{trip_id}")
+
+        # Publish event for other services
+        await redis_client.publish("trip_events", {
+            "event": "itinerary_generated",
+            "trip_id": trip_id,
+        })
+
+        logger.info("Itinerary generated and stored", extra={"trip_id": trip_id, "generated_by": itinerary.get("_generated_by", "deepseek")})
+
+    except Exception as e:
+        logger.error("Failed to generate itinerary", extra={"trip_id": trip_id, "error": str(e)})
+        try:
+            async with get_db() as db:
+                await db.execute(
+                    update(TripORM)
+                    .where(TripORM.id == uuid.UUID(trip_id))
+                    .values(status="planning", itinerary={"error": "Failed to generate itinerary. Please try again."})
+                )
+        except Exception:
+            pass
 
 
 if __name__ == "__main__":

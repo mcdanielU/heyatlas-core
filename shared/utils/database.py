@@ -14,12 +14,15 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://heyatlas_user:heyatlas_de
 if DATABASE_URL.startswith("postgresql://"):
     DATABASE_URL = DATABASE_URL.replace("postgresql://", "postgresql+asyncpg://", 1)
 
-# Create async engine
+# Create async engine with connection pooling
 engine = create_async_engine(
     DATABASE_URL,
-    echo=True,  # Set to False in production
+    echo=os.getenv("ENVIRONMENT", "development") != "production",
     future=True,
     pool_pre_ping=True,
+    pool_size=20,
+    max_overflow=10,
+    pool_recycle=3600,
 )
 
 # Create async session maker
@@ -33,15 +36,9 @@ AsyncSessionLocal = async_sessionmaker(
 Base = declarative_base()
 
 
-async def get_db_session() -> AsyncSession:
+async def get_db_session():
     """
     Dependency for getting database sessions in FastAPI endpoints.
-    
-    Usage:
-        @app.get("/items")
-        async def get_items(db: AsyncSession = Depends(get_db_session)):
-            # Use db session
-            pass
     """
     async with AsyncSessionLocal() as session:
         try:
@@ -58,11 +55,6 @@ async def get_db_session() -> AsyncSession:
 async def get_db():
     """
     Context manager for getting database sessions.
-    
-    Usage:
-        async with get_db() as db:
-            # Use db session
-            pass
     """
     async with AsyncSessionLocal() as session:
         try:

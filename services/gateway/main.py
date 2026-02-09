@@ -3,32 +3,54 @@ API Gateway - Entry point for all HeyAtlas requests.
 
 Handles:
 - Request routing to appropriate services
-- Authentication (coming soon)
-- Rate limiting (coming soon)
-- Request validation
+- JWT Authentication (signup/login)
+- Rate limiting
+- Health checks
 """
 
-from fastapi import FastAPI, HTTPException, Depends
-from fastapi.middleware.cors import CORSMiddleware
-from datetime import datetime
-import httpx
 import os
+import uuid
+import logging
+from datetime import datetime, timezone
+from typing import Optional
 
-# Import shared models
+from fastapi import FastAPI, HTTPException, Depends, Request
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import JSONResponse
+import httpx
+from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select
+
 import sys
 sys.path.append('/app/../..')
-from shared.models import HealthResponse, ErrorResponse
+from shared.models import (
+    HealthResponse, ErrorResponse, UserCreate, UserLogin,
+    TokenResponse, UserResponse
+)
+from shared.utils.database import get_db_session, engine
+from shared.utils.logging_config import setup_logging, get_logger
+from shared.utils.redis_client import redis_client
+from shared.models.orm import UserORM
+from shared.auth import (
+    create_access_token, get_current_user,
+    get_password_hash, verify_password
+)
+
+# Setup
+setup_logging("api-gateway", os.getenv("LOG_LEVEL", "INFO"))
+logger = get_logger("api-gateway")
 
 app = FastAPI(
     title="HeyAtlas API Gateway",
     description="Entry point for HeyAtlas travel planning and booking",
-    version="0.1.0"
+    version="1.0.0"
 )
 
-# CORS middleware for frontend
+# CORS
+ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],  # Restrict in production
+    allow_origins=ALLOWED_ORIGINS,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -38,141 +60,340 @@ app.add_middleware(
 TRIP_SERVICE_URL = os.getenv("TRIP_SERVICE_URL", "http://localhost:8001")
 BOOKING_SERVICE_URL = os.getenv("BOOKING_SERVICE_URL", "http://localhost:8002")
 
+# Simple in-memory rate limiter
+_rate_limit_store: dict = {}
+RATE_LIMIT_REQUESTS = 60  # per minute
+RATE_LIMIT_WINDOW = 60  # seconds
+
+
+# ============================================================================
+# Middleware
+# ============================================================================
+
+@app.middleware("http")
+async def rate_limit_middleware(request: Request, call_next):
+    """Simple rate limiting based on client IP."""
+    client_ip = request.client.host if request.client else "unknown"
+    now = datetime.now(timezone.utc).timestamp()
+    key = f"rl:{client_ip}"
+
+    # Clean old entries
+    if key in _rate_limit_store:
+        _rate_limit_store[key] = [t for t in _rate_limit_store[key] if now - t < RATE_LIMIT_WINDOW]
+    else:
+        _rate_limit_store[key] = []
+
+    if len(_rate_limit_store[key]) >= RATE_LIMIT_REQUESTS:
+        logger.warning("Rate limit exceeded", extra={"client_ip": client_ip})
+        return JSONResponse(
+            status_code=429,
+            content={"error": "Too many requests", "detail": "Rate limit exceeded. Try again later."},
+        )
+
+    _rate_limit_store[key].append(now)
+
+    response = await call_next(request)
+
+    # Add rate limit headers
+    remaining = RATE_LIMIT_REQUESTS - len(_rate_limit_store.get(key, []))
+    response.headers["X-RateLimit-Limit"] = str(RATE_LIMIT_REQUESTS)
+    response.headers["X-RateLimit-Remaining"] = str(max(0, remaining))
+
+    return response
+
+
+@app.middleware("http")
+async def log_requests(request: Request, call_next):
+    """Log all incoming requests."""
+    start = datetime.now(timezone.utc)
+    response = await call_next(request)
+    duration = (datetime.now(timezone.utc) - start).total_seconds()
+
+    logger.info("Request", extra={
+        "method": request.method,
+        "path": request.url.path,
+        "status": response.status_code,
+        "duration_s": round(duration, 3),
+    })
+    return response
+
+
+@app.on_event("startup")
+async def startup():
+    await redis_client.connect()
+    logger.info("API Gateway started")
+
+
+@app.on_event("shutdown")
+async def shutdown():
+    await redis_client.disconnect()
+    await engine.dispose()
+
+
+# ============================================================================
+# Health Endpoints
+# ============================================================================
 
 @app.get("/", response_model=HealthResponse)
 async def root():
-    """Root endpoint - API Gateway status."""
-    return {
-        "status": "healthy",
-        "service": "api-gateway",
-        "timestamp": datetime.utcnow()
-    }
+    return {"status": "healthy", "service": "api-gateway", "timestamp": datetime.now(timezone.utc)}
 
 
 @app.get("/health", response_model=HealthResponse)
 async def health_check():
-    """Health check endpoint."""
-    return {
-        "status": "healthy",
-        "service": "api-gateway",
-        "timestamp": datetime.utcnow()
-    }
+    return {"status": "healthy", "service": "api-gateway", "timestamp": datetime.now(timezone.utc)}
 
 
 @app.get("/health/all")
 async def health_check_all():
     """Check health of all services."""
-    services = {
-        "gateway": "healthy",
-        "trip-service": "unknown",
-        "booking-service": "unknown"
-    }
-    
-    # Check Trip Service
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{TRIP_SERVICE_URL}/health", timeout=2.0)
-            if response.status_code == 200:
-                services["trip-service"] = "healthy"
-            else:
-                services["trip-service"] = "unhealthy"
-    except Exception as e:
-        services["trip-service"] = f"error: {str(e)}"
-    
-    # Check Booking Service
-    try:
-        async with httpx.AsyncClient() as client:
-            response = await client.get(f"{BOOKING_SERVICE_URL}/health", timeout=2.0)
-            if response.status_code == 200:
-                services["booking-service"] = "healthy"
-            else:
-                services["booking-service"] = "unhealthy"
-    except Exception as e:
-        services["booking-service"] = f"error: {str(e)}"
-    
+    services = {"gateway": "healthy", "trip-service": "unknown", "booking-service": "unknown"}
+
+    async with httpx.AsyncClient() as client:
+        for svc, url in [("trip-service", TRIP_SERVICE_URL), ("booking-service", BOOKING_SERVICE_URL)]:
+            try:
+                response = await client.get(f"{url}/health", timeout=3.0)
+                services[svc] = "healthy" if response.status_code == 200 else "unhealthy"
+            except Exception as e:
+                services[svc] = f"error: {type(e).__name__}"
+
+    overall = "healthy" if all(v == "healthy" for v in services.values()) else "degraded"
+    return {"status": overall, "services": services, "timestamp": datetime.now(timezone.utc).isoformat()}
+
+
+# ============================================================================
+# Auth Endpoints
+# ============================================================================
+
+@app.post("/auth/signup")
+async def signup(user_data: UserCreate, db: AsyncSession = Depends(get_db_session)):
+    """Register a new user."""
+    result = await db.execute(select(UserORM).where(UserORM.email == user_data.email))
+    existing = result.scalar_one_or_none()
+    if existing:
+        raise HTTPException(status_code=409, detail="Email already registered")
+
+    user = UserORM(
+        id=uuid.uuid4(),
+        email=user_data.email,
+        name=user_data.name,
+        password_hash=get_password_hash(user_data.password),
+    )
+    db.add(user)
+    await db.flush()
+
+    token = create_access_token({"sub": str(user.id), "email": user.email})
+
+    logger.info("User registered", extra={"user_id": str(user.id), "email": user.email})
+
     return {
-        "status": "healthy" if all(v == "healthy" for v in services.values()) else "degraded",
-        "services": services,
-        "timestamp": datetime.utcnow()
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": str(user.id),
+            "email": user.email,
+            "name": user.name,
+            "created_at": user.created_at.isoformat() if user.created_at else datetime.now(timezone.utc).isoformat(),
+            "updated_at": user.updated_at.isoformat() if user.updated_at else datetime.now(timezone.utc).isoformat(),
+        },
     }
 
 
-# Trip endpoints (proxy to trip-service)
+@app.post("/auth/login")
+async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db_session)):
+    """Authenticate user and return JWT token."""
+    result = await db.execute(select(UserORM).where(UserORM.email == credentials.email))
+    user = result.scalar_one_or_none()
+
+    if not user or not user.password_hash or not verify_password(credentials.password, user.password_hash):
+        raise HTTPException(status_code=401, detail="Invalid email or password")
+
+    token = create_access_token({"sub": str(user.id), "email": user.email})
+
+    logger.info("User logged in", extra={"user_id": str(user.id)})
+
+    return {
+        "access_token": token,
+        "token_type": "bearer",
+        "user": {
+            "id": str(user.id),
+            "email": user.email,
+            "name": user.name,
+            "created_at": user.created_at.isoformat() if user.created_at else None,
+            "updated_at": user.updated_at.isoformat() if user.updated_at else None,
+        },
+    }
+
+
+@app.get("/auth/me")
+async def get_me(
+    current_user: dict = Depends(get_current_user),
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Get current authenticated user profile."""
+    result = await db.execute(select(UserORM).where(UserORM.id == uuid.UUID(current_user["user_id"])))
+    user = result.scalar_one_or_none()
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+
+    return {
+        "id": str(user.id),
+        "email": user.email,
+        "name": user.name,
+        "created_at": user.created_at.isoformat() if user.created_at else None,
+        "updated_at": user.updated_at.isoformat() if user.updated_at else None,
+    }
+
+
+# ============================================================================
+# Trip Proxy Endpoints
+# ============================================================================
+
+async def _forward_headers(request: Request) -> dict:
+    """Forward auth headers to downstream services."""
+    headers = {}
+    auth = request.headers.get("authorization")
+    if auth:
+        headers["Authorization"] = auth
+    return headers
+
 
 @app.post("/trips")
-async def create_trip(trip_data: dict):
-    """
-    Create a new trip and generate itinerary.
-    Proxies to Trip Service.
-    """
+async def create_trip(request: Request):
+    """Proxy to Trip Service."""
     try:
+        body = await request.json()
+        headers = await _forward_headers(request)
         async with httpx.AsyncClient() as client:
             response = await client.post(
                 f"{TRIP_SERVICE_URL}/trips",
-                json=trip_data,
-                timeout=30.0
+                json=body,
+                headers=headers,
+                timeout=30.0,
             )
-            response.raise_for_status()
+            if response.status_code >= 400:
+                return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Trip service error: {str(e)}")
+        logger.error("Trip service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Trip service unavailable")
 
 
 @app.get("/trips/{trip_id}")
-async def get_trip(trip_id: str):
-    """
-    Get trip details by ID.
-    Proxies to Trip Service.
-    """
+async def get_trip(trip_id: str, request: Request):
+    """Proxy to Trip Service."""
     try:
+        headers = await _forward_headers(request)
         async with httpx.AsyncClient() as client:
             response = await client.get(
                 f"{TRIP_SERVICE_URL}/trips/{trip_id}",
-                timeout=10.0
+                headers=headers,
+                timeout=10.0,
             )
-            response.raise_for_status()
+            if response.status_code >= 400:
+                return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Trip service error: {str(e)}")
+        logger.error("Trip service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Trip service unavailable")
 
 
-# Booking endpoints (proxy to booking-service)
+@app.get("/trips")
+async def list_trips(request: Request, user_id: Optional[str] = None, status: Optional[str] = None):
+    """Proxy to Trip Service."""
+    try:
+        headers = await _forward_headers(request)
+        params = {}
+        if user_id:
+            params["user_id"] = user_id
+        if status:
+            params["status"] = status
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                f"{TRIP_SERVICE_URL}/trips",
+                params=params,
+                headers=headers,
+                timeout=10.0,
+            )
+            if response.status_code >= 400:
+                return JSONResponse(status_code=response.status_code, content=response.json())
+            return response.json()
+    except httpx.HTTPError as e:
+        logger.error("Trip service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Trip service unavailable")
+
+
+# ============================================================================
+# Booking Proxy Endpoints
+# ============================================================================
 
 @app.post("/bookings")
-async def create_booking(booking_data: dict):
-    """
-    Create a new booking and initiate phone call.
-    Proxies to Booking Service.
-    """
+async def create_booking(request: Request):
+    """Proxy to Booking Service."""
     try:
+        body = await request.json()
+        headers = await _forward_headers(request)
         async with httpx.AsyncClient() as client:
             response = await client.post(
                 f"{BOOKING_SERVICE_URL}/bookings",
-                json=booking_data,
-                timeout=30.0
+                json=body,
+                headers=headers,
+                timeout=30.0,
             )
-            response.raise_for_status()
+            if response.status_code >= 400:
+                return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Booking service error: {str(e)}")
+        logger.error("Booking service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Booking service unavailable")
 
 
 @app.get("/bookings/{booking_id}")
-async def get_booking(booking_id: str):
-    """
-    Get booking details and status.
-    Proxies to Booking Service.
-    """
+async def get_booking(booking_id: str, request: Request):
+    """Proxy to Booking Service."""
     try:
+        headers = await _forward_headers(request)
         async with httpx.AsyncClient() as client:
             response = await client.get(
                 f"{BOOKING_SERVICE_URL}/bookings/{booking_id}",
-                timeout=10.0
+                headers=headers,
+                timeout=10.0,
             )
-            response.raise_for_status()
+            if response.status_code >= 400:
+                return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
-        raise HTTPException(status_code=500, detail=f"Booking service error: {str(e)}")
+        logger.error("Booking service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Booking service unavailable")
+
+
+@app.get("/bookings")
+async def list_bookings(
+    request: Request,
+    trip_id: Optional[str] = None,
+    status: Optional[str] = None,
+):
+    """Proxy to Booking Service."""
+    try:
+        headers = await _forward_headers(request)
+        params = {}
+        if trip_id:
+            params["trip_id"] = trip_id
+        if status:
+            params["status"] = status
+        async with httpx.AsyncClient() as client:
+            response = await client.get(
+                f"{BOOKING_SERVICE_URL}/bookings",
+                params=params,
+                headers=headers,
+                timeout=10.0,
+            )
+            if response.status_code >= 400:
+                return JSONResponse(status_code=response.status_code, content=response.json())
+            return response.json()
+    except httpx.HTTPError as e:
+        logger.error("Booking service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Booking service unavailable")
 
 
 if __name__ == "__main__":

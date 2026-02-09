@@ -4,7 +4,7 @@ httpx==0.26.0
 pydantic==2.5.3
 pydantic-settings==2.1.0
 python-dotenv==1.0.0
-openai==1.10.0  # DeepSeek API is OpenAI-compatible
+openai==1.10.0
 sqlalchemy[asyncio]==2.0.25
 asyncpg==0.29.0
 redis==5.0.1

@@ -3,11 +3,12 @@
 -- Enable UUID extension
 CREATE EXTENSION IF NOT EXISTS "uuid-ossp";
 
--- Users table
+-- Users table (with password hash for auth)
 CREATE TABLE IF NOT EXISTS users (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     email VARCHAR(255) UNIQUE NOT NULL,
     name VARCHAR(255),
+    password_hash VARCHAR(512),
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -22,7 +23,7 @@ CREATE TABLE IF NOT EXISTS trips (
     num_travelers INTEGER DEFAULT 1,
     preferences JSONB,
     itinerary JSONB,
-    status VARCHAR(50) DEFAULT 'planning', -- planning, booking, confirmed, completed
+    status VARCHAR(50) DEFAULT 'planning',
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -31,13 +32,13 @@ CREATE TABLE IF NOT EXISTS trips (
 CREATE TABLE IF NOT EXISTS bookings (
     id UUID PRIMARY KEY DEFAULT uuid_generate_v4(),
     trip_id UUID REFERENCES trips(id) ON DELETE CASCADE,
-    booking_type VARCHAR(50) NOT NULL, -- restaurant, activity, transport
+    booking_type VARCHAR(50) NOT NULL,
     venue_name VARCHAR(255) NOT NULL,
     venue_phone VARCHAR(50),
     booking_date DATE NOT NULL,
     booking_time TIME,
     num_people INTEGER,
-    status VARCHAR(50) DEFAULT 'pending', -- pending, calling, confirmed, failed
+    status VARCHAR(50) DEFAULT 'pending',
     confirmation_number VARCHAR(100),
     call_recording_url TEXT,
     notes TEXT,
@@ -51,7 +52,7 @@ CREATE TABLE IF NOT EXISTS call_logs (
     booking_id UUID REFERENCES bookings(id) ON DELETE CASCADE,
     call_sid VARCHAR(255),
     duration_seconds INTEGER,
-    status VARCHAR(50), -- initiated, in-progress, completed, failed
+    status VARCHAR(50),
     transcript TEXT,
     recording_url TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
@@ -74,16 +75,17 @@ END;
 $$ language 'plpgsql';
 
 -- Apply updated_at triggers to tables
-CREATE TRIGGER update_users_updated_at BEFORE UPDATE ON users
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_trips_updated_at BEFORE UPDATE ON trips
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
-CREATE TRIGGER update_bookings_updated_at BEFORE UPDATE ON bookings
-    FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
-
--- Insert a test user for development
-INSERT INTO users (email, name) 
-VALUES ('test@heyatlas.com', 'Test User')
-ON CONFLICT (email) DO NOTHING;
+DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'update_users_updated_at') THEN
+        CREATE TRIGGER update_users_updated_at BEFORE UPDATE ON users
+            FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'update_trips_updated_at') THEN
+        CREATE TRIGGER update_trips_updated_at BEFORE UPDATE ON trips
+            FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+    END IF;
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'update_bookings_updated_at') THEN
+        CREATE TRIGGER update_bookings_updated_at BEFORE UPDATE ON bookings
+            FOR EACH ROW EXECUTE FUNCTION update_updated_at_column();
+    END IF;
+END $$;
