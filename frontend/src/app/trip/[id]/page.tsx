@@ -34,6 +34,24 @@ const CITY_IMAGES: Record<string, string> = {
   chicago:       "https://images.unsplash.com/photo-1477959858617-67f85cf4f1df?w=1200&q=85",
   toronto:       "https://images.unsplash.com/photo-1517090504586-fde19ea6066f?w=1200&q=85",
   vancouver:     "https://images.unsplash.com/photo-1559511260-66a654ae982a?w=1200&q=85",
+  seattle:       "https://images.unsplash.com/photo-1574482620811-1aa16ffe3c82?w=1200&q=85",
+  berlin:        "https://images.unsplash.com/photo-1552833646-c1f9c6f0d6d9?w=1200&q=85",
+  madrid:        "https://images.unsplash.com/photo-1570202999850-aa8f4202aaf2?w=1200&q=85",
+  "san francisco": "https://images.unsplash.com/photo-1484589065579-248aad0d8b13?w=1200&q=85",
+  "san fran":    "https://images.unsplash.com/photo-1484589065579-248aad0d8b13?w=1200&q=85",
+  sf:            "https://images.unsplash.com/photo-1484589065579-248aad0d8b13?w=1200&q=85",
+  boston:        "https://images.unsplash.com/photo-1571388208497-71bedc66e932?w=1200&q=85",
+  denver:        "https://images.unsplash.com/photo-1564395579844-58ba2f57a1f3?w=1200&q=85",
+  austin:        "https://images.unsplash.com/photo-1575362270441-9c55ef8a0c0c?w=1200&q=85",
+  vegas:         "https://images.unsplash.com/photo-1530003387789-4be1d1dc4fc9?w=1200&q=85",
+  "las vegas":   "https://images.unsplash.com/photo-1530003387789-4be1d1dc4fc9?w=1200&q=85",
+  dubai:         "https://images.unsplash.com/photo-1518684079-3c830dcef090?w=1200&q=85",
+  taipei:        "https://images.unsplash.com/photo-1588571507819-d3e71c5e5b8d?w=1200&q=85",
+  hong:          "https://images.unsplash.com/photo-1517457373614-b7152f80f0c8?w=1200&q=85",
+  seoul:         "https://images.unsplash.com/photo-1551632786-de41ec8ec385?w=1200&q=85",
+  mexico:        "https://images.unsplash.com/photo-1552707881-20b2c9c81c89?w=1200&q=85",
+  cancun:        "https://images.unsplash.com/photo-1552707881-20b2c9c81c89?w=1200&q=85",
+  costa:         "https://images.unsplash.com/photo-1506905925346-21bda4d32df4?w=1200&q=85",
 };
 const FALLBACK_IMAGES = [
   "https://images.unsplash.com/photo-1476514525535-07fb3b4ae5f1?w=1200&q=85",
@@ -45,6 +63,8 @@ function getTripImage(destination: string): string {
   for (const [key, url] of Object.entries(CITY_IMAGES)) {
     if (lower.includes(key)) return url;
   }
+  // Fallback: Use a random generic travel image instead of dynamic query
+  // (Dynamic Unsplash queries sometimes fail for uncommon city names)
   const hash = destination.split("").reduce((a, c) => a + c.charCodeAt(0), 0);
   return FALLBACK_IMAGES[hash % FALLBACK_IMAGES.length];
 }

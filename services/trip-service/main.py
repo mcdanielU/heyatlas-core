@@ -331,25 +331,54 @@ Return ONLY valid JSON (no markdown, no explanation) with this structure:
   "travel_tips": ["specific local knowledge or insider tip", "practical advice"]
 }
 
-CRITICAL REQUIREMENTS:
-- Descriptions should be VIVID and EVOCATIVE (2-3 sentences each)
-- Include real restaurant and activity names
-- image_keywords should describe what a beautiful photo would show
-- Travel tips should be specific, not generic
-- Packing tips should explain why each item matters
+CRITICAL REQUIREMENTS - MUST FOLLOW ALL:
+
+DESCRIPTIONS: MUST be 2-3 full sentences per activity/meal. NO SHORT DESCRIPTIONS!
+- GOOD: "Breathe in the salt air at Pike Place Market, where fishmongers toss salmon and vendors hawk fresh blooms. Wander through stalls brimming with local crafts, fresh produce, and artisan goods. This iconic Seattle landmark captures the city's vibrant soul."
+- BAD: "Explore iconic market" (TOO SHORT - NOT ACCEPTABLE)
+- Each description must include: what you'll experience AND why it matters
+
+IMAGE KEYWORDS: Exactly 3-4 keywords separated by spaces. BE SPECIFIC & DESCRIPTIVE!
+- For activities: Include location, activity type, and mood/aesthetic
+  * GOOD: "seattle waterfront sunset scenic" or "tokyo temple autumn peaceful" or "paris cafe morning charming"
+  * BAD: "market" or "city" (too generic)
+- For meals: Include cuisine, dish style, and presentation
+  * GOOD: "fresh sushi elegant plating japanese" or "wood fired pizza rustic italian" or "ramen steaming aromatic asian"
+  * BAD: "food" or "lunch" (too vague)
+- Keywords should evoke VISUAL imagery that would appear in a beautiful photograph
+- DO NOT repeat the same keywords across different activities in the same day
+
+NAMES: Must be REAL locations/restaurants, not generic like "Local Restaurant"
+- GOOD: "Pike Place Chowder" or "Etta's Seafood"
+- BAD: "Local Deli" or "Evening Dining"
+
+TIPS: Each tip must be specific and actionable, not generic
+- GOOD: "Purchase an ORCA card for transit to save 15% on bus fares"
+- BAD: "Use public transportation"
+
+VARIETY: Each activity/meal must have UNIQUE keywords - do NOT repeat the same keywords!
+- For a 3-day trip with 6 activities, use 6 DIFFERENT keyword sets
+- This ensures diverse, beautiful images throughout the itinerary
+
 - Return ONLY the JSON object, nothing else
 - Do not include ```json fences or any text outside the JSON
+- Minimum 2-3 sentences per description, no exceptions
+- Image keywords must be UNIQUE and SPECIFIC to avoid repetitive images
 """
     return prompt
 
 
 def get_image_url(keywords: str) -> str:
-    """Generate a beautiful image URL from keywords using Unsplash API."""
+    """Generate a beautiful image URL from keywords using Unsplash API with variation."""
+    import random
     # Unsplash provides free, high-quality stock photos
     # Format: https://source.unsplash.com/{width}x{height}?{search_params}
     search_query = keywords.replace(" ", "+").strip()
-    # Use 800x500 aspect ratio for activity cards, with search keywords
-    return f"https://source.unsplash.com/800x500/?{search_query}"
+    # Add randomization to prevent caching and ensure variety
+    # Using orientation and content_filter for better results
+    random_seed = random.randint(1000000, 9999999)
+    # Use 800x500 aspect ratio for activity cards, with search keywords and random seed
+    return f"https://source.unsplash.com/800x500/?{search_query}&sig={random_seed}"
 
 
 def enrich_itinerary_with_images(itinerary: Dict[str, Any]) -> Dict[str, Any]:
@@ -628,9 +657,6 @@ async def generate_itinerary(trip_id: str, trip_data: TripCreate):
 
         if not itinerary:
             itinerary = generate_fallback_itinerary(trip_data)
-        else:
-            # Enrich with beautiful images
-            itinerary = enrich_itinerary_with_images(itinerary)
 
         async with get_db() as db:
             await db.execute(
