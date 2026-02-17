@@ -11,6 +11,7 @@ Handles:
 import os
 import uuid
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -77,9 +78,20 @@ RATE_LIMIT_WINDOW = 60  # seconds
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    """Stamp every request with a unique ID so logs are traceable across services."""
-    rid = request.headers.get("X-Request-ID") or set_request_id()
+    """Stamp every request with a correlation ID and emit an access log entry."""
+    rid = set_request_id(request.headers.get("X-Request-ID"))
+    start = time.perf_counter()
     response = await call_next(request)
+    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+    logger.info(
+        "HTTP request",
+        extra={
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms,
+        },
+    )
     response.headers["X-Request-ID"] = rid
     return response
 

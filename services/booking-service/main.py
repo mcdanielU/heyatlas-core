@@ -15,6 +15,7 @@ import uuid
 import hmac
 import hashlib
 import logging
+import time
 from datetime import datetime, timezone
 from typing import Dict, Any, Optional
 
@@ -50,8 +51,20 @@ Instrumentator().instrument(app).expose(app)
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    rid = request.headers.get("X-Request-ID") or set_request_id()
+    """Stamp every request with a correlation ID and emit an access log entry."""
+    rid = set_request_id(request.headers.get("X-Request-ID"))
+    start = time.perf_counter()
     response = await call_next(request)
+    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+    logger.info(
+        "HTTP request",
+        extra={
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms,
+        },
+    )
     response.headers["X-Request-ID"] = rid
     return response
 

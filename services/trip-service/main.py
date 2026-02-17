@@ -11,6 +11,7 @@ import json
 import os
 import uuid
 import logging
+import time
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional, List
 
@@ -46,8 +47,20 @@ Instrumentator().instrument(app).expose(app)
 
 @app.middleware("http")
 async def request_id_middleware(request: Request, call_next):
-    rid = request.headers.get("X-Request-ID") or set_request_id()
+    """Stamp every request with a correlation ID and emit an access log entry."""
+    rid = set_request_id(request.headers.get("X-Request-ID"))
+    start = time.perf_counter()
     response = await call_next(request)
+    duration_ms = round((time.perf_counter() - start) * 1000, 2)
+    logger.info(
+        "HTTP request",
+        extra={
+            "method": request.method,
+            "path": request.url.path,
+            "status_code": response.status_code,
+            "duration_ms": duration_ms,
+        },
+    )
     response.headers["X-Request-ID"] = rid
     return response
 
@@ -64,7 +77,7 @@ app.add_middleware(
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
 DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
-MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "4000"))
+MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "2500"))
 TEMPERATURE = float(os.getenv("DEEPSEEK_TEMPERATURE", "0.7"))
 
 deepseek_client: Optional[AsyncOpenAI] = None
@@ -293,15 +306,18 @@ Important:
 
 
 async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
-    """Call DeepSeek API and parse the JSON response."""
+    """Call DeepSeek API via streaming and parse the JSON response."""
     if not deepseek_client:
         logger.warning("DeepSeek client not configured, using fallback itinerary")
         return None
 
     try:
-        logger.info("Calling DeepSeek API", extra={"model": DEEPSEEK_MODEL})
+        logger.info("Calling DeepSeek API (streaming)", extra={"model": DEEPSEEK_MODEL})
+        content = ""
+        total_tokens = 0
+
         with metrics.ai_latency.labels(provider="deepseek").time():
-            response = await deepseek_client.chat.completions.create(
+            stream = await deepseek_client.chat.completions.create(
                 model=DEEPSEEK_MODEL,
                 messages=[
                     {"role": "system", "content": "You are an expert travel planner. Always respond with valid JSON only."},
@@ -309,13 +325,19 @@ async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
                 ],
                 max_tokens=MAX_TOKENS,
                 temperature=TEMPERATURE,
+                stream=True,
+                stream_options={"include_usage": True},
             )
+            async for chunk in stream:
+                if chunk.choices and chunk.choices[0].delta.content:
+                    content += chunk.choices[0].delta.content
+                if chunk.usage:
+                    total_tokens = chunk.usage.total_tokens
 
-        usage = response.usage
-        if usage:
-            metrics.ai_tokens_used.labels(provider="deepseek").inc(usage.total_tokens)
+        if total_tokens:
+            metrics.ai_tokens_used.labels(provider="deepseek").inc(total_tokens)
 
-        content = response.choices[0].message.content.strip()
+        content = content.strip()
 
         # Strip markdown code fences if present
         if content.startswith("```"):
@@ -326,7 +348,7 @@ async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
 
         itinerary = json.loads(content)
         metrics.ai_calls.labels(provider="deepseek", status="success").inc()
-        logger.info("DeepSeek response parsed successfully")
+        logger.info("DeepSeek streaming response parsed successfully", extra={"tokens": total_tokens})
         return itinerary
 
     except json.JSONDecodeError as e:

@@ -2,10 +2,33 @@
   "title": "HeyAtlas Observability",
   "uid": "heyatlas-main",
   "schemaVersion": 38,
-  "version": 1,
+  "version": 2,
   "refresh": "30s",
   "time": { "from": "now-1h", "to": "now" },
   "tags": ["heyatlas"],
+  "templating": {
+    "list": [
+      {
+        "name": "request_id",
+        "label": "Request ID",
+        "type": "textbox",
+        "query": "",
+        "current": { "value": "" },
+        "hide": 0,
+        "description": "Paste a correlation ID (X-Request-ID) to trace a single request across all services"
+      },
+      {
+        "name": "service",
+        "label": "Service",
+        "type": "custom",
+        "query": "gateway,trip-service,booking-service",
+        "current": { "value": "$__all", "text": "All" },
+        "includeAll": true,
+        "multi": true,
+        "hide": 0
+      }
+    ]
+  },
   "panels": [
     {
       "id": 1,
@@ -271,6 +294,55 @@
         "prettifyLogMessage": true,
         "showTime": true,
         "wrapLogMessage": true
+      }
+    },
+    {
+      "id": 21,
+      "type": "row",
+      "title": "Request Trace",
+      "gridPos": { "x": 0, "y": 50, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 22,
+      "title": "Access Log — All Services",
+      "type": "logs",
+      "datasource": { "uid": "loki" },
+      "gridPos": { "x": 0, "y": 51, "w": 24, "h": 8 },
+      "targets": [
+        {
+          "expr": "{job=\"heyatlas-containers\"} | json | message=\"HTTP request\"",
+          "legendFormat": ""
+        }
+      ],
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showTime": true,
+        "wrapLogMessage": false,
+        "sortOrder": "Descending"
+      }
+    },
+    {
+      "id": 23,
+      "title": "Trace by Request ID — $request_id",
+      "type": "logs",
+      "datasource": { "uid": "loki" },
+      "gridPos": { "x": 0, "y": 59, "w": 24, "h": 10 },
+      "targets": [
+        {
+          "expr": "{job=\"heyatlas-containers\"} | json | request_id=~\"$request_id\"",
+          "legendFormat": ""
+        }
+      ],
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showTime": true,
+        "wrapLogMessage": true,
+        "sortOrder": "Ascending"
       }
     }
   ]
