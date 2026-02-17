@@ -14,18 +14,20 @@ import logging
 from datetime import datetime, timezone, timedelta
 from typing import Dict, Any, Optional, List
 
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 from openai import AsyncOpenAI
+from prometheus_fastapi_instrumentator import Instrumentator
 
 import sys
 sys.path.append('/app/../..')
 from shared.models import HealthResponse, TripCreate, TripResponse
 from shared.utils.database import get_db_session, engine, Base
-from shared.utils.logging_config import setup_logging, get_logger
+from shared.utils.logging_config import setup_logging, get_logger, set_request_id
 from shared.utils.redis_client import redis_client
+from shared.utils.metrics import metrics
 from shared.models.orm import TripORM, UserORM
 from shared.auth import get_current_user
 
@@ -38,6 +40,17 @@ app = FastAPI(
     description="AI-powered trip planning and itinerary generation",
     version="1.0.0"
 )
+
+Instrumentator().instrument(app).expose(app)
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    rid = request.headers.get("X-Request-ID") or set_request_id()
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
+    return response
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -118,6 +131,7 @@ async def create_trip(
     # Generate itinerary in background
     background_tasks.add_task(generate_itinerary, str(trip_id), trip_data)
 
+    metrics.trips_created.inc()
     logger.info("Trip created, itinerary generation queued", extra={"trip_id": str(trip_id)})
 
     return {
@@ -136,8 +150,10 @@ async def get_trip(trip_id: str, db: AsyncSession = Depends(get_db_session)):
     # Try cache first
     cached = await redis_client.get(f"trip:{trip_id}")
     if cached:
+        metrics.cache_hits.labels(resource="trip").inc()
         return json.loads(cached)
 
+    metrics.cache_misses.labels(resource="trip").inc()
     result = await db.execute(select(TripORM).where(TripORM.id == uuid.UUID(trip_id)))
     trip = result.scalar_one_or_none()
     if not trip:
@@ -284,15 +300,20 @@ async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
 
     try:
         logger.info("Calling DeepSeek API", extra={"model": DEEPSEEK_MODEL})
-        response = await deepseek_client.chat.completions.create(
-            model=DEEPSEEK_MODEL,
-            messages=[
-                {"role": "system", "content": "You are an expert travel planner. Always respond with valid JSON only."},
-                {"role": "user", "content": prompt},
-            ],
-            max_tokens=MAX_TOKENS,
-            temperature=TEMPERATURE,
-        )
+        with metrics.ai_latency.labels(provider="deepseek").time():
+            response = await deepseek_client.chat.completions.create(
+                model=DEEPSEEK_MODEL,
+                messages=[
+                    {"role": "system", "content": "You are an expert travel planner. Always respond with valid JSON only."},
+                    {"role": "user", "content": prompt},
+                ],
+                max_tokens=MAX_TOKENS,
+                temperature=TEMPERATURE,
+            )
+
+        usage = response.usage
+        if usage:
+            metrics.ai_tokens_used.labels(provider="deepseek").inc(usage.total_tokens)
 
         content = response.choices[0].message.content.strip()
 
@@ -304,13 +325,16 @@ async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
             content = content.strip()
 
         itinerary = json.loads(content)
+        metrics.ai_calls.labels(provider="deepseek", status="success").inc()
         logger.info("DeepSeek response parsed successfully")
         return itinerary
 
     except json.JSONDecodeError as e:
+        metrics.ai_calls.labels(provider="deepseek", status="failure").inc()
         logger.error("Failed to parse DeepSeek response as JSON", extra={"error": str(e)})
         return None
     except Exception as e:
+        metrics.ai_calls.labels(provider="deepseek", status="failure").inc()
         logger.error("DeepSeek API call failed", extra={"error": str(e)})
         return None
 
@@ -413,9 +437,12 @@ async def generate_itinerary(trip_id: str, trip_data: TripCreate):
             "trip_id": trip_id,
         })
 
-        logger.info("Itinerary generated and stored", extra={"trip_id": trip_id, "generated_by": itinerary.get("_generated_by", "deepseek")})
+        source = itinerary.get("_generated_by", "deepseek")
+        metrics.itineraries_generated.labels(source=source).inc()
+        logger.info("Itinerary generated and stored", extra={"trip_id": trip_id, "generated_by": source})
 
     except Exception as e:
+        metrics.itinerary_generation_failures.inc()
         logger.error("Failed to generate itinerary", extra={"trip_id": trip_id, "error": str(e)})
         try:
             async with get_db() as db:

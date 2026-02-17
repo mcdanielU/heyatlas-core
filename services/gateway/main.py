@@ -20,6 +20,7 @@ from fastapi.responses import JSONResponse
 import httpx
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select
+from prometheus_fastapi_instrumentator import Instrumentator
 
 import sys
 sys.path.append('/app/../..')
@@ -28,8 +29,9 @@ from shared.models import (
     TokenResponse, UserResponse
 )
 from shared.utils.database import get_db_session, engine
-from shared.utils.logging_config import setup_logging, get_logger
+from shared.utils.logging_config import setup_logging, get_logger, set_request_id, get_request_id
 from shared.utils.redis_client import redis_client
+from shared.utils.metrics import metrics
 from shared.models.orm import UserORM
 from shared.auth import (
     create_access_token, get_current_user,
@@ -45,6 +47,9 @@ app = FastAPI(
     description="Entry point for HeyAtlas travel planning and booking",
     version="1.0.0"
 )
+
+# Auto-instrument all HTTP endpoints → exposes /metrics for Prometheus
+Instrumentator().instrument(app).expose(app)
 
 # CORS
 ALLOWED_ORIGINS = os.getenv("ALLOWED_ORIGINS", "http://localhost:3000").split(",")
@@ -71,6 +76,15 @@ RATE_LIMIT_WINDOW = 60  # seconds
 # ============================================================================
 
 @app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    """Stamp every request with a unique ID so logs are traceable across services."""
+    rid = request.headers.get("X-Request-ID") or set_request_id()
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
+    return response
+
+
+@app.middleware("http")
 async def rate_limit_middleware(request: Request, call_next):
     """Simple rate limiting based on client IP."""
     client_ip = request.client.host if request.client else "unknown"
@@ -84,6 +98,7 @@ async def rate_limit_middleware(request: Request, call_next):
         _rate_limit_store[key] = []
 
     if len(_rate_limit_store[key]) >= RATE_LIMIT_REQUESTS:
+        metrics.rate_limit_hits.inc()
         logger.warning("Rate limit exceeded", extra={"client_ip": client_ip})
         return JSONResponse(
             status_code=429,
@@ -184,6 +199,7 @@ async def signup(user_data: UserCreate, db: AsyncSession = Depends(get_db_sessio
 
     token = create_access_token({"sub": str(user.id), "email": user.email})
 
+    metrics.user_signups.inc()
     logger.info("User registered", extra={"user_id": str(user.id), "email": user.email})
 
     return {
@@ -206,10 +222,12 @@ async def login(credentials: UserLogin, db: AsyncSession = Depends(get_db_sessio
     user = result.scalar_one_or_none()
 
     if not user or not user.password_hash or not verify_password(credentials.password, user.password_hash):
+        metrics.auth_failures.labels(reason="invalid_credentials").inc()
         raise HTTPException(status_code=401, detail="Invalid email or password")
 
     token = create_access_token({"sub": str(user.id), "email": user.email})
 
+    metrics.user_logins.inc()
     logger.info("User logged in", extra={"user_id": str(user.id)})
 
     return {
@@ -250,11 +268,15 @@ async def get_me(
 # ============================================================================
 
 async def _forward_headers(request: Request) -> dict:
-    """Forward auth headers to downstream services."""
+    """Forward auth + correlation headers to downstream services."""
     headers = {}
     auth = request.headers.get("authorization")
     if auth:
         headers["Authorization"] = auth
+    # Propagate request ID so downstream logs share the same trace
+    rid = request.headers.get("X-Request-ID") or get_request_id()
+    if rid:
+        headers["X-Request-ID"] = rid
     return headers
 
 
@@ -275,6 +297,7 @@ async def create_trip(request: Request):
                 return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="trip-service").inc()
         logger.error("Trip service error", extra={"error": str(e)})
         raise HTTPException(status_code=502, detail="Trip service unavailable")
 
@@ -294,6 +317,7 @@ async def get_trip(trip_id: str, request: Request):
                 return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="trip-service").inc()
         logger.error("Trip service error", extra={"error": str(e)})
         raise HTTPException(status_code=502, detail="Trip service unavailable")
 
@@ -319,6 +343,7 @@ async def list_trips(request: Request, user_id: Optional[str] = None, status: Op
                 return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="trip-service").inc()
         logger.error("Trip service error", extra={"error": str(e)})
         raise HTTPException(status_code=502, detail="Trip service unavailable")
 
@@ -344,6 +369,7 @@ async def create_booking(request: Request):
                 return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="booking-service").inc()
         logger.error("Booking service error", extra={"error": str(e)})
         raise HTTPException(status_code=502, detail="Booking service unavailable")
 
@@ -363,6 +389,7 @@ async def get_booking(booking_id: str, request: Request):
                 return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="booking-service").inc()
         logger.error("Booking service error", extra={"error": str(e)})
         raise HTTPException(status_code=502, detail="Booking service unavailable")
 
@@ -392,6 +419,7 @@ async def list_bookings(
                 return JSONResponse(status_code=response.status_code, content=response.json())
             return response.json()
     except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="booking-service").inc()
         logger.error("Booking service error", extra={"error": str(e)})
         raise HTTPException(status_code=502, detail="Booking service unavailable")
 

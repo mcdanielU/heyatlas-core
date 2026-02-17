@@ -23,13 +23,15 @@ from fastapi.middleware.cors import CORSMiddleware
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 import httpx
+from prometheus_fastapi_instrumentator import Instrumentator
 
 import sys
 sys.path.append('/app/../..')
 from shared.models import HealthResponse, BookingCreate, BookingResponse, BookingStatus, StatusUpdate
 from shared.utils.database import get_db_session, engine
-from shared.utils.logging_config import setup_logging, get_logger
+from shared.utils.logging_config import setup_logging, get_logger, set_request_id
 from shared.utils.redis_client import redis_client
+from shared.utils.metrics import metrics
 from shared.models.orm import BookingORM, CallLogORM
 from shared.auth import get_current_user
 
@@ -42,6 +44,17 @@ app = FastAPI(
     description="AI-powered phone booking execution via Retell AI",
     version="1.0.0"
 )
+
+Instrumentator().instrument(app).expose(app)
+
+
+@app.middleware("http")
+async def request_id_middleware(request: Request, call_next):
+    rid = request.headers.get("X-Request-ID") or set_request_id()
+    response = await call_next(request)
+    response.headers["X-Request-ID"] = rid
+    return response
+
 
 app.add_middleware(
     CORSMiddleware,
@@ -122,6 +135,7 @@ async def create_booking(
     await db.flush()
 
     # Initiate phone call in background
+    metrics.bookings_created.labels(booking_type=booking_data.booking_type.value).inc()
     background_tasks.add_task(initiate_phone_call, str(booking_id), booking_data)
 
     return {
@@ -138,8 +152,10 @@ async def get_booking(booking_id: str, db: AsyncSession = Depends(get_db_session
     """Get booking details and status."""
     cached = await redis_client.get(f"booking:{booking_id}")
     if cached:
+        metrics.cache_hits.labels(resource="booking").inc()
         return json.loads(cached)
 
+    metrics.cache_misses.labels(resource="booking").inc()
     result = await db.execute(select(BookingORM).where(BookingORM.id == uuid.UUID(booking_id)))
     booking = result.scalar_one_or_none()
     if not booking:
@@ -285,12 +301,15 @@ async def initiate_phone_call(booking_id: str, booking_data: BookingCreate):
                 )
                 db.add(call_log)
 
+                call_label = "simulated" if call_status == "simulated" else "success"
+                metrics.calls_initiated.labels(status=call_label).inc()
                 logger.info("Phone call initiated", extra={
                     "booking_id": booking_id,
                     "call_sid": call_sid,
                     "status": call_status,
                 })
             else:
+                metrics.calls_initiated.labels(status="failure").inc()
                 await db.execute(
                     update(BookingORM)
                     .where(BookingORM.id == uuid.UUID(booking_id))
@@ -339,6 +358,7 @@ async def retell_webhook(
     call_data = webhook_data.get("data", {}) or webhook_data
 
     call_sid = call_data.get("call_id", "")
+    metrics.webhooks_received.labels(provider="retell", event_type=event_type or "unknown").inc()
     logger.info("Retell webhook received", extra={"event": event_type, "call_sid": call_sid})
 
     if not call_sid:
@@ -378,8 +398,10 @@ async def retell_webhook(
                 .where(BookingORM.id == booking_id)
                 .values(**update_values)
             )
+            metrics.calls_completed.labels(outcome="confirmed").inc()
             logger.info("Booking confirmed via call", extra={"booking_id": str(booking_id), "confirmation": confirmation})
         else:
+            metrics.calls_completed.labels(outcome="failed").inc()
             await db.execute(
                 update(BookingORM)
                 .where(BookingORM.id == booking_id)
