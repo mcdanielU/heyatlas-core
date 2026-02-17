@@ -32,8 +32,8 @@ class Settings(BaseSettings):
     # DeepSeek (trip-service)
     deepseek_api_key: Optional[str] = None
     deepseek_base_url: str = "https://api.deepseek.com/v1"
-    deepseek_model: str = "deepseek-chat"
-    deepseek_max_tokens: int = 4000
+    deepseek_model: str = "deepseek-reasoner"
+    deepseek_max_tokens: int = 30000
     deepseek_temperature: float = 0.7
 
     # Retell AI (booking-service)

@@ -78,8 +78,8 @@ app.add_middleware(
 # DeepSeek client (OpenAI-compatible)
 DEEPSEEK_API_KEY = os.getenv("DEEPSEEK_API_KEY")
 DEEPSEEK_BASE_URL = os.getenv("DEEPSEEK_BASE_URL", "https://api.deepseek.com/v1")
-DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-chat")
-MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "2500"))
+DEEPSEEK_MODEL = os.getenv("DEEPSEEK_MODEL", "deepseek-reasoner")
+MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "30000"))
 TEMPERATURE = float(os.getenv("DEEPSEEK_TEMPERATURE", "0.7"))
 
 deepseek_client: Optional[AsyncOpenAI] = None
