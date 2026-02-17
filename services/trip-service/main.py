@@ -52,7 +52,8 @@ async def request_id_middleware(request: Request, call_next):
     start = time.perf_counter()
     response = await call_next(request)
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
-    logger.info(
+    # Use underlying logger — LoggerAdapter drops extra= fields
+    logging.getLogger("trip-service").info(
         "HTTP request",
         extra={
             "method": request.method,
@@ -226,6 +227,28 @@ async def list_trips(
     ]
 
 
+@app.delete("/trips/{trip_id}")
+async def delete_trip(trip_id: str, db: AsyncSession = Depends(get_db_session)):
+    """Delete a trip by ID."""
+    try:
+        result = await db.execute(select(TripORM).where(TripORM.id == uuid.UUID(trip_id)))
+        trip = result.scalar_one_or_none()
+        if not trip:
+            raise HTTPException(status_code=404, detail="Trip not found")
+
+        await db.delete(trip)
+        await db.flush()
+
+        # Invalidate cache
+        await redis_client.delete(f"trip:{trip_id}")
+
+        logger.info("Trip deleted", extra={"trip_id": trip_id})
+        return {"message": "Trip deleted successfully"}
+
+    except ValueError:
+        raise HTTPException(status_code=400, detail="Invalid trip ID")
+
+
 # ============================================================================
 # DeepSeek Integration
 # ============================================================================
@@ -326,38 +349,118 @@ async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
                 max_tokens=MAX_TOKENS,
                 temperature=TEMPERATURE,
                 stream=True,
-                stream_options={"include_usage": True},
             )
             async for chunk in stream:
                 if chunk.choices and chunk.choices[0].delta.content:
                     content += chunk.choices[0].delta.content
-                if chunk.usage:
-                    total_tokens = chunk.usage.total_tokens
+                if hasattr(chunk, 'usage') and chunk.usage:
+                    # usage can be a dict or object depending on the SDK version
+                    if isinstance(chunk.usage, dict):
+                        total_tokens = chunk.usage.get('total_tokens', 0)
+                    else:
+                        total_tokens = chunk.usage.total_tokens
 
         if total_tokens:
             metrics.ai_tokens_used.labels(provider="deepseek").inc(total_tokens)
 
         content = content.strip()
+        logger.info("DeepSeek raw response", extra={"length": len(content), "first_100": content[:100], "last_100": content[-100:]})
 
         # Strip markdown code fences if present
         if content.startswith("```"):
-            content = content.split("\n", 1)[1] if "\n" in content else content[3:]
+            # Remove opening fence like ```json or just ```
+            lines = content.split("\n", 1)
+            if len(lines) > 1:
+                content = lines[1]
+            else:
+                content = content[3:]  # Fallback: just remove first 3 chars
+
+            # Remove closing fence
             if content.endswith("```"):
                 content = content[:-3]
+
             content = content.strip()
 
-        itinerary = json.loads(content)
-        metrics.ai_calls.labels(provider="deepseek", status="success").inc()
-        logger.info("DeepSeek streaming response parsed successfully", extra={"tokens": total_tokens})
+        # Try to extract JSON object if there's any junk before/after it
+        content = content.strip()
+        if not (content.startswith("{") and content.endswith("}")):
+            # Try to find the JSON object boundaries
+            start_idx = content.find("{")
+            end_idx = content.rfind("}")
+            if start_idx != -1 and end_idx != -1 and start_idx < end_idx:
+                logger.warning("Extracting JSON from potentially junk-surrounded response", extra={"start": start_idx, "end": end_idx, "content_length": len(content)})
+                content = content[start_idx:end_idx + 1]
+
+        # Try to parse JSON, and if it fails due to incomplete structures, fix it
+        itinerary = None
+        try:
+            itinerary = json.loads(content)
+            logger.info("JSON parsed successfully on first try")
+        except json.JSONDecodeError as incomplete_error:
+            logger.warning("Initial JSON parse failed, attempting to fix incomplete structures", extra={"error": str(incomplete_error), "last_50_chars": repr(content[-50:])})
+
+            content_fixed = content.rstrip()
+
+            # Fix incomplete trailing values
+            # If it ends with an incomplete field, close it
+            if content_fixed.endswith(":"):
+                # Ends with `:` - missing value
+                content_fixed = content_fixed + ' ""'  # Add empty string value
+            elif content_fixed.endswith(":\""):
+                # Ends with `: "` - incomplete string value
+                content_fixed = content_fixed + '"'  # Close the string
+            elif content_fixed.endswith((",", "[")):
+                # Ends with incomplete array or list
+                content_fixed = content_fixed[:-1]  # Remove the trailing comma or bracket start
+
+            # Count open/close brackets to determine what needs closing
+            open_braces = content_fixed.count("{") - content_fixed.count("}")
+            open_brackets = content_fixed.count("[") - content_fixed.count("]")
+
+            # Close any unclosed structures (arrays first, then objects)
+            if open_braces > 0 or open_brackets > 0:
+                logger.warning("Closing unclosed structures", extra={"open_braces": open_braces, "open_brackets": open_brackets})
+                content_fixed += "]" * open_brackets + "}" * open_braces
+
+            logger.info("Attempting to parse fixed JSON", extra={"original_length": len(content), "fixed_length": len(content_fixed)})
+
+            try:
+                itinerary = json.loads(content_fixed)
+                logger.info("✓ Successfully parsed fixed JSON!")
+            except json.JSONDecodeError as e:
+                logger.error("✗ Failed to parse even after fixing", extra={"error": str(e), "pos": e.pos})
+                itinerary = None
+
+        # Record metrics and return
+        if itinerary is not None:
+            metrics.ai_calls.labels(provider="deepseek", status="success").inc()
+            logger.info("DeepSeek streaming response parsed successfully", extra={"tokens": total_tokens})
         return itinerary
 
     except json.JSONDecodeError as e:
         metrics.ai_calls.labels(provider="deepseek", status="failure").inc()
-        logger.error("Failed to parse DeepSeek response as JSON", extra={"error": str(e)})
+        # Log the problematic portion around the error
+        start = max(0, e.pos - 50)
+        end = min(len(content), e.pos + 50)
+        error_context = content[start:end]
+
+        # Save raw response to file for debugging
+        import os
+        debug_dir = "/tmp/deepseek_debug"
+        os.makedirs(debug_dir, exist_ok=True)
+        import time
+        timestamp = int(time.time() * 1000)
+        debug_file = f"{debug_dir}/response_{timestamp}.json"
+        with open(debug_file, 'w') as f:
+            f.write(content)
+
+        logger.error(f"Failed to parse DeepSeek response as JSON. Length: {len(content)}, Error at char: {e.pos}. Context around error: {repr(error_context)}. Response saved to {debug_file}", extra={"error": str(e), "content_length": len(content), "error_pos": e.pos, "last_100_chars": repr(content[-100:]), "debug_file": debug_file})
         return None
     except Exception as e:
         metrics.ai_calls.labels(provider="deepseek", status="failure").inc()
-        logger.error("DeepSeek API call failed", extra={"error": str(e)})
+        logger.error(f"DeepSeek API call failed: {type(e).__name__}: {str(e)}", extra={"error": str(e), "error_type": type(e).__name__})
+        import traceback
+        logger.error(f"Traceback: {traceback.format_exc()}")
         return None
 
 

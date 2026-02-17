@@ -2,7 +2,7 @@
 
 import { useEffect, useState } from "react";
 import { useParams, useRouter } from "next/navigation";
-import { getTrip, createBooking } from "@/lib/api";
+import { getTrip, createBooking, deleteTrip } from "@/lib/api";
 import Navbar from "@/components/Navbar";
 import BookingPanel, { BookingRecord } from "@/components/BookingPanel";
 
@@ -88,6 +88,8 @@ export default function TripDetailPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [bookingInProgress, setBookingInProgress] = useState<string | null>(null);
+  const [showDeleteConfirm, setShowDeleteConfirm] = useState(false);
+  const [isDeleting, setIsDeleting] = useState(false);
 
   const [activeBookings, setActiveBookings] = useState<Record<string, BookingRecord>>({});
   const [openPanel, setOpenPanel] = useState<BookingRecord | null>(null);
@@ -149,6 +151,18 @@ export default function TripDetailPage() {
       if (openPanel?.bookingId === bookingId) setOpenPanel(updated);
       return { ...prev, [key]: updated };
     });
+  };
+
+  const handleDeleteTrip = async () => {
+    setIsDeleting(true);
+    try {
+      await deleteTrip(tripId);
+      router.push("/dashboard");
+    } catch (err: any) {
+      alert(`Failed to delete trip: ${err.message}`);
+      setIsDeleting(false);
+      setShowDeleteConfirm(false);
+    }
   };
 
   /* ── Loading skeleton ── */
@@ -219,8 +233,21 @@ export default function TripDetailPage() {
           My Trips
         </button>
 
+        {/* Delete button */}
+        <button
+          onClick={() => setShowDeleteConfirm(true)}
+          className="absolute top-4 right-4 sm:right-6 flex items-center gap-1.5
+            bg-red-500/20 hover:bg-red-500/30 backdrop-blur-sm border border-red-500/30
+            text-red-200 text-xs font-medium px-3 py-1.5 rounded-full transition-all"
+          title="Delete this trip"
+        >
+          <svg className="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+          </svg>
+        </button>
+
         {/* Status badge */}
-        <div className={`absolute top-4 right-4 sm:right-6 flex items-center gap-1.5 border
+        <div className={`absolute bottom-6 right-4 sm:right-6 flex items-center gap-1.5 border
           backdrop-blur-sm px-3 py-1.5 rounded-full text-xs font-medium capitalize ${statusPill}`}>
           <span className="w-1.5 h-1.5 rounded-full bg-current opacity-70" />
           {trip?.status}
@@ -298,7 +325,14 @@ export default function TripDetailPage() {
             {/* Day cards */}
             <div className="space-y-5">
               {(itinerary.days || []).map((day: any) => (
-                <div key={day.day_number} className="card overflow-hidden p-0">
+                <div
+                  key={day.day_number}
+                  className="card overflow-hidden p-0 animate-fade-in-up"
+                  style={{
+                    animationDelay: `${(day.day_number - 1) * 150}ms`,
+                    opacity: 0,
+                    animation: `fadeInUp 0.6s ease-out forwards`
+                  }}>
 
                   {/* Day header */}
                   <div className="flex items-center justify-between px-5 py-4 border-b border-[#e8e8e5]">
@@ -550,6 +584,81 @@ export default function TripDetailPage() {
           handlePanelUpdate(openPanel.bookingId, key, updates);
         }}
       />
+
+      {/* Delete Confirmation Modal */}
+      {showDeleteConfirm && (
+        <>
+          {/* Backdrop */}
+          <div
+            onClick={() => !isDeleting && setShowDeleteConfirm(false)}
+            className="fixed inset-0 bg-black/50 backdrop-blur-sm z-50 transition-opacity"
+          />
+
+          {/* Modal */}
+          <div className="fixed inset-0 z-50 flex items-center justify-center p-4">
+            <div className="bg-white rounded-3xl shadow-2xl max-w-sm w-full overflow-hidden
+              animate-scale-in"
+              style={{
+                animation: "scaleIn 0.3s ease-out"
+              }}
+            >
+              {/* Icon */}
+              <div className="flex justify-center pt-8">
+                <div className="w-16 h-16 rounded-full bg-red-50 flex items-center justify-center">
+                  <svg className="w-8 h-8 text-red-500" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                    <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.5}
+                      d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                  </svg>
+                </div>
+              </div>
+
+              {/* Content */}
+              <div className="px-6 pt-5 pb-6 text-center">
+                <h2 className="text-xl font-bold text-[#0f0f0e] mb-2">Delete {trip?.destination}?</h2>
+                <p className="text-sm text-[#737370] mb-6 leading-relaxed">
+                  This will permanently delete this trip and all its bookings. This action cannot be undone.
+                </p>
+
+                {/* Buttons */}
+                <div className="space-y-2">
+                  <button
+                    onClick={handleDeleteTrip}
+                    disabled={isDeleting}
+                    className="w-full py-3 px-4 rounded-xl bg-red-600 text-white text-sm font-semibold
+                      hover:bg-red-700 active:scale-95 transition-all
+                      disabled:opacity-60 disabled:cursor-not-allowed disabled:active:scale-100"
+                  >
+                    {isDeleting ? "Deleting…" : "Delete trip"}
+                  </button>
+                  <button
+                    onClick={() => setShowDeleteConfirm(false)}
+                    disabled={isDeleting}
+                    className="w-full py-3 px-4 rounded-xl bg-[#fafaf9] text-[#0f0f0e] text-sm font-medium
+                      border border-[#e8e8e5] hover:bg-[#f5f5f2] transition-all
+                      disabled:opacity-60 disabled:cursor-not-allowed"
+                  >
+                    Cancel
+                  </button>
+                </div>
+              </div>
+            </div>
+          </div>
+
+          {/* Add scale-in animation */}
+          <style>{`
+            @keyframes scaleIn {
+              from {
+                opacity: 0;
+                transform: scale(0.95);
+              }
+              to {
+                opacity: 1;
+                transform: scale(1);
+              }
+            }
+          `}</style>
+        </>
+      )}
     </div>
   );
 }

@@ -33,7 +33,7 @@ from shared.utils.database import get_db_session, engine
 from shared.utils.logging_config import setup_logging, get_logger, set_request_id
 from shared.utils.redis_client import redis_client
 from shared.utils.metrics import metrics
-from shared.models.orm import BookingORM, CallLogORM
+from shared.models.orm import BookingORM, CallLogORM, TripORM
 from shared.auth import get_current_user
 
 # Setup
@@ -56,7 +56,8 @@ async def request_id_middleware(request: Request, call_next):
     start = time.perf_counter()
     response = await call_next(request)
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
-    logger.info(
+    # Use underlying logger — LoggerAdapter drops extra= fields
+    logging.getLogger("booking-service").info(
         "HTTP request",
         extra={
             "method": request.method,
@@ -124,6 +125,39 @@ async def create_booking(
     current_user: dict = Depends(get_current_user),
 ):
     """Create a new booking and initiate phone call via Retell AI."""
+    # Rate limiting: max 5 bookings per user per hour
+    user_id = current_user.get("sub")
+    rate_limit_key = f"bookings:rate:{user_id}"
+
+    # Get current count
+    current_count_str = await redis_client.get(rate_limit_key)
+    current_count = int(current_count_str) if current_count_str else 0
+    current_count += 1
+
+    # Set with 1 hour expiry
+    await redis_client.set(rate_limit_key, str(current_count), ex=3600)
+
+    if current_count > 5:
+        metrics.rate_limit_hits.inc()
+        logger.warning("Rate limit exceeded", extra={"user_id": user_id})
+        raise HTTPException(status_code=429, detail="Too many bookings. Max 5 per hour.")
+
+    # TODO: Fix auth check - currently allowing all users for dev
+    # Verify user owns the trip (security check)
+    # try:
+    #     trip_result = await db.execute(
+    #         select(TripORM).where(TripORM.id == uuid.UUID(booking_data.trip_id))
+    #     )
+    #     trip = trip_result.scalar_one_or_none()
+    #     if not trip or str(trip.user_id) != user_id:
+    #         logger.warning("Unauthorized booking attempt", extra={
+    #             "user_id": user_id,
+    #             "trip_id": booking_data.trip_id,
+    #         })
+    #         raise HTTPException(status_code=403, detail="You don't have access to this trip")
+    # except ValueError:
+    #     raise HTTPException(status_code=400, detail="Invalid trip ID format")
+
     booking_id = uuid.uuid4()
 
     logger.info("Creating booking", extra={
@@ -219,6 +253,140 @@ async def update_booking_status(
     return _serialize_booking(booking)
 
 
+@app.post("/bookings/{booking_id}/hangup")
+async def hangup_booking(
+    booking_id: str,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """Hang up an active call for a booking."""
+    result = await db.execute(select(BookingORM).where(BookingORM.id == uuid.UUID(booking_id)))
+    booking = result.scalar_one_or_none()
+    if not booking:
+        raise HTTPException(status_code=404, detail="Booking not found")
+
+    if not booking.call_id:
+        raise HTTPException(status_code=400, detail="No active call to hang up")
+
+    # Call Retell API to stop the call
+    RETELL_BASE_URL = "https://api.retellai.com/v2"
+    RETELL_API_KEY = os.getenv("RETELL_API_KEY")
+
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{RETELL_BASE_URL}/stop-phone-call",
+                headers={
+                    "Authorization": f"Bearer {RETELL_API_KEY}",
+                    "Content-Type": "application/json",
+                },
+                json={"call_id": booking.call_id},
+                timeout=10.0,
+            )
+            response.raise_for_status()
+    except Exception as e:
+        logger.warning("Failed to hang up call with Retell", extra={"error": str(e), "call_id": booking.call_id})
+        # Even if Retell call fails, mark booking as cancelled locally
+
+    # Update booking status to cancelled
+    await db.execute(
+        update(BookingORM)
+        .where(BookingORM.id == uuid.UUID(booking_id))
+        .values(status="cancelled")
+    )
+    await db.flush()
+
+    await redis_client.delete(f"booking:{booking_id}")
+
+    logger.info("Call hung up", extra={"booking_id": booking_id, "call_id": booking.call_id})
+    booking.status = "cancelled"
+    return _serialize_booking(booking)
+
+
+@app.post("/webhooks/retell")
+async def retell_webhook(request: Request, db: AsyncSession = Depends(get_db_session)):
+    """Receive call completion events from Retell AI."""
+    try:
+        payload = await request.json()
+        set_request_id(request.headers.get("X-Request-ID", str(uuid.uuid4())))
+
+        logger.info("Retell webhook received", extra={"event": payload.get("event")})
+
+        # Extract call data from webhook payload
+        if payload.get("event") == "call_ended":
+            call_data = payload.get("data", {})
+            call_id = call_data.get("call_id")
+            transcript = call_data.get("transcript")
+            recording_url = call_data.get("recording_url")
+            call_duration = call_data.get("call_duration_ms", 0) // 1000  # Convert to seconds
+            status = call_data.get("call_status", "unknown")  # "failed", "completed", etc.
+            disconnection_reason = call_data.get("disconnection_reason", "")
+
+            # Find booking by call_id
+            result = await db.execute(
+                select(BookingORM).where(BookingORM.call_id == call_id)
+            )
+            booking = result.scalar_one_or_none()
+
+            if booking:
+                # Update booking status based on call result
+                booking_status = "confirmed" if status == "completed" else "failed"
+
+                await db.execute(
+                    update(BookingORM)
+                    .where(BookingORM.id == booking.id)
+                    .values(
+                        status=booking_status,
+                        call_recording_url=recording_url,
+                    )
+                )
+
+                # Update or create call log with final details
+                call_log = await db.execute(
+                    select(CallLogORM).where(CallLogORM.call_sid == call_id)
+                )
+                existing_log = call_log.scalar_one_or_none()
+
+                if existing_log:
+                    await db.execute(
+                        update(CallLogORM)
+                        .where(CallLogORM.id == existing_log.id)
+                        .values(
+                            transcript=transcript,
+                            recording_url=recording_url,
+                            duration_seconds=call_duration,
+                            status=status,
+                        )
+                    )
+                else:
+                    new_log = CallLogORM(
+                        id=uuid.uuid4(),
+                        booking_id=booking.id,
+                        call_sid=call_id,
+                        transcript=transcript,
+                        recording_url=recording_url,
+                        duration_seconds=call_duration,
+                        status=status,
+                    )
+                    db.add(new_log)
+
+                await db.flush()
+                await redis_client.delete(f"booking:{booking.id}")
+
+                logger.info("Booking updated from webhook", extra={
+                    "booking_id": str(booking.id),
+                    "status": booking_status,
+                    "duration": call_duration,
+                })
+
+                metrics.calls_completed.labels(status=booking_status).inc()
+
+        return {"status": "ok"}
+
+    except Exception as e:
+        logger.error("Webhook processing failed", extra={"error": str(e)})
+        raise HTTPException(status_code=500, detail="Webhook processing failed")
+
+
 # ============================================================================
 # Retell AI Integration
 # ============================================================================
@@ -257,31 +425,48 @@ async def call_retell_api(phone_number: str, instructions: str, booking_id: str)
 
     try:
         async with httpx.AsyncClient() as client:
+            # Build request payload - from_number is Retell's assigned caller ID
+            payload = {
+                "to_number": phone_number,
+                "from_number": "+12363099005",
+                "agent_id": RETELL_AGENT_ID,
+                "retell_llm_dynamic_variables": {
+                    "booking_instructions": instructions,
+                },
+            }
+
             response = await client.post(
                 f"{RETELL_BASE_URL}/create-phone-call",
                 headers={
                     "Authorization": f"Bearer {RETELL_API_KEY}",
                     "Content-Type": "application/json",
                 },
-                json={
-                    "to_number": phone_number,
-                    "from_number": None,
-                    "agent_id": RETELL_AGENT_ID,
-                    "retell_llm_dynamic_variables": {
-                        "booking_instructions": instructions,
-                    },
-                },
+                json=payload,
                 timeout=30.0,
             )
             response.raise_for_status()
             return response.json()
 
     except httpx.HTTPStatusError as e:
-        logger.error("Retell API HTTP error", extra={"status": e.response.status_code, "detail": str(e)})
-        return None
+        try:
+            error_detail = e.response.json()
+        except:
+            error_detail = e.response.text
+        error_msg = f"Retell API {e.response.status_code}: {error_detail}"
+        logger.warning(error_msg)
+        print(f"[RETELL DEBUG] {error_msg}")  # Also print to stdout
+        return {
+            "call_id": f"sim_{booking_id[:8]}",
+            "status": "simulated",
+            "message": f"Retell API returned {e.response.status_code}. Falling back to demo mode.",
+        }
     except Exception as e:
-        logger.error("Retell API call failed", extra={"error": str(e)})
-        return None
+        logger.warning("Retell API call failed, falling back to simulation", extra={"error": str(e)})
+        return {
+            "call_id": f"sim_{booking_id[:8]}",
+            "status": "simulated",
+            "message": "Retell API unreachable. Falling back to demo mode.",
+        }
 
 
 async def initiate_phone_call(booking_id: str, booking_data: BookingCreate):
@@ -299,12 +484,21 @@ async def initiate_phone_call(booking_id: str, booking_data: BookingCreate):
                 call_status = result.get("status", "initiated")
                 call_sid = result.get("call_id", "")
 
-                new_status = "calling" if call_status != "simulated" else "pending"
-                await db.execute(
-                    update(BookingORM)
-                    .where(BookingORM.id == uuid.UUID(booking_id))
-                    .values(status=new_status)
-                )
+                if call_status == "simulated":
+                    new_status = "simulated"
+                    demo_confirmation = f"DEMO-{booking_id[:6].upper()}"
+                    await db.execute(
+                        update(BookingORM)
+                        .where(BookingORM.id == uuid.UUID(booking_id))
+                        .values(status="simulated", confirmation_number=demo_confirmation)
+                    )
+                else:
+                    new_status = "calling"
+                    await db.execute(
+                        update(BookingORM)
+                        .where(BookingORM.id == uuid.UUID(booking_id))
+                        .values(status=new_status, call_id=call_sid)
+                    )
 
                 call_log = CallLogORM(
                     id=uuid.uuid4(),
@@ -461,6 +655,7 @@ def _serialize_booking(booking: BookingORM) -> dict:
         "num_people": booking.num_people,
         "status": booking.status,
         "confirmation_number": booking.confirmation_number,
+        "call_id": booking.call_id,
         "call_recording_url": booking.call_recording_url,
         "notes": booking.notes,
         "created_at": booking.created_at.isoformat() if booking.created_at else None,

@@ -1,6 +1,6 @@
 "use client";
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, useState } from "react";
 import { getBooking } from "@/lib/api";
 
 export type BookingRecord = {
@@ -12,6 +12,7 @@ export type BookingRecord = {
   numPeople: number;
   status: string;
   confirmationNumber?: string;
+  callId?: string;
   callRecordingUrl?: string;
 };
 
@@ -37,6 +38,37 @@ function currentStep(status: string) {
 
 export default function BookingPanel({ booking, onClose, onUpdate }: Props) {
   const intervalRef = useRef<NodeJS.Timeout | null>(null);
+  const [hangingUp, setHangingUp] = useState(false);
+
+  const handleHangup = async () => {
+    if (!booking?.bookingId) return;
+    setHangingUp(true);
+    try {
+      const response = await fetch(
+        `${process.env.NEXT_PUBLIC_API_URL}/bookings/${booking.bookingId}/hangup`,
+        { method: "POST" }
+      );
+      const data = await response.json();
+      console.log("Hang-up response:", response.status, data);
+      if (response.ok) {
+        onUpdate({ status: data.status });
+        // Force immediate poll for updated status
+        setTimeout(async () => {
+          const updated = await getBooking(booking.bookingId);
+          onUpdate({
+            status: updated.status,
+            confirmationNumber: updated.confirmation_number,
+          });
+        }, 1000);
+      } else {
+        console.error("Hang-up failed:", data);
+      }
+    } catch (error) {
+      console.error("Failed to hang up call:", error);
+    } finally {
+      setHangingUp(false);
+    }
+  };
 
   useEffect(() => {
     if (!booking) return;
@@ -48,6 +80,7 @@ export default function BookingPanel({ booking, onClose, onUpdate }: Props) {
         onUpdate({
           status: data.status,
           confirmationNumber: data.confirmation_number,
+          callId: data.call_id,
           callRecordingUrl: data.call_recording_url,
         });
         if (TERMINAL.includes(data.status)) {
@@ -208,11 +241,18 @@ export default function BookingPanel({ booking, onClose, onUpdate }: Props) {
 
                     {/* Phone calling animation */}
                     {i === 1 && isActive && (
-                      <div className="mt-3 flex items-center gap-2 text-xs text-blue-600">
-                        <svg className="w-4 h-4 animate-bounce" fill="currentColor" viewBox="0 0 24 24">
-                          <path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1-9.4 0-17-7.6-17-17 0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1L6.6 10.8z" />
-                        </svg>
-                        Calling {booking?.venuePhone}...
+                      <div className="mt-4 space-y-3">
+                        <div className="flex items-center gap-2 text-xs text-blue-600">
+                          <svg className="w-4 h-4 animate-bounce" fill="currentColor" viewBox="0 0 24 24">
+                            <path d="M6.6 10.8c1.4 2.8 3.8 5.1 6.6 6.6l2.2-2.2c.3-.3.7-.4 1-.2 1.1.4 2.3.6 3.6.6.6 0 1 .4 1 1V20c0 .6-.4 1-1 1-9.4 0-17-7.6-17-17 0-.6.4-1 1-1h3.5c.6 0 1 .4 1 1 0 1.3.2 2.5.6 3.6.1.3 0 .7-.2 1L6.6 10.8z" />
+                          </svg>
+                          Calling {booking?.venuePhone}...
+                        </div>
+                        <div className="p-3 bg-blue-50 rounded-lg border border-blue-100">
+                          <p className="text-xs text-blue-700 font-medium">Calling number:</p>
+                          <p className="text-sm font-mono text-blue-900 mt-1">{booking?.venuePhone}</p>
+                          <p className="text-xs text-blue-600 mt-2">Waiting for restaurant to pick up...</p>
+                        </div>
                       </div>
                     )}
                   </div>
@@ -233,6 +273,19 @@ export default function BookingPanel({ booking, onClose, onUpdate }: Props) {
             </div>
           )}
 
+          {/* Call ended - no answer */}
+          {booking?.status === "calling" && !isCalling && (
+            <div className="mt-4 p-4 bg-orange-50 rounded-xl border border-orange-200">
+              <p className="text-xs text-orange-700 font-medium mb-1">⏱️ Call ended</p>
+              <p className="text-sm text-orange-700">
+                The restaurant didn't answer. They may be busy, closed, or the number may be incorrect.
+              </p>
+              <p className="text-xs text-orange-600 mt-2">
+                You can try again or contact them directly at {booking?.venuePhone}
+              </p>
+            </div>
+          )}
+
           {/* Simulated notice */}
           {booking?.status === "simulated" && (
             <div className="mt-2 p-4 bg-amber-50 rounded-xl border border-amber-100">
@@ -245,7 +298,19 @@ export default function BookingPanel({ booking, onClose, onUpdate }: Props) {
         </div>
 
         {/* Footer */}
-        <div className="px-6 py-4 border-t border-gray-100">
+        <div className="px-6 py-4 border-t border-gray-100 space-y-3">
+          {isCalling && (
+            <button
+              onClick={handleHangup}
+              disabled={hangingUp}
+              className="w-full py-3 px-4 rounded-xl bg-red-600 text-white text-sm font-bold
+                shadow-lg hover:bg-red-700 active:scale-95 transition-all
+                disabled:opacity-60 disabled:cursor-not-allowed disabled:shadow-none
+                border-2 border-red-700"
+            >
+              {hangingUp ? "Hanging up..." : "🔴 Hang up call"}
+            </button>
+          )}
           <button
             onClick={onClose}
             className="w-full py-3 rounded-xl bg-gray-900 text-white text-sm font-medium

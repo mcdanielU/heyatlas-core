@@ -63,6 +63,12 @@ export async function listTrips(userId?: string) {
   return request<any[]>(`/trips${params}`);
 }
 
+export async function deleteTrip(tripId: string) {
+  return request<any>(`/trips/${tripId}`, {
+    method: "DELETE",
+  });
+}
+
 // Bookings
 export async function createBooking(data: {
   trip_id: string;

@@ -201,6 +201,14 @@ class BookingCreate(BaseModel):
             raise ValueError("Invalid phone number format")
         return v
 
+    @field_validator("booking_date")
+    @classmethod
+    def validate_booking_date(cls, v: date) -> date:
+        from datetime import date as date_type
+        if v < date_type.today():
+            raise ValueError("Booking date must be in the future")
+        return v
+
 
 class BookingResponse(BaseModel):
     id: str

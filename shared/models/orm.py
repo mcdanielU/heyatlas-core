@@ -57,6 +57,7 @@ class BookingORM(Base):
     num_people = Column(Integer)
     status = Column(String(50), default="pending")
     confirmation_number = Column(String(100))
+    call_id = Column(String(255))  # Retell call ID for hang-up capability
     call_recording_url = Column(Text)
     notes = Column(Text)
     created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))

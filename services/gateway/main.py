@@ -83,7 +83,8 @@ async def request_id_middleware(request: Request, call_next):
     start = time.perf_counter()
     response = await call_next(request)
     duration_ms = round((time.perf_counter() - start) * 1000, 2)
-    logger.info(
+    # Use underlying logger — LoggerAdapter drops extra= fields
+    logging.getLogger("api-gateway").info(
         "HTTP request",
         extra={
             "method": request.method,
@@ -360,6 +361,26 @@ async def list_trips(request: Request, user_id: Optional[str] = None, status: Op
         raise HTTPException(status_code=502, detail="Trip service unavailable")
 
 
+@app.delete("/trips/{trip_id}")
+async def delete_trip(trip_id: str, request: Request):
+    """Proxy to Trip Service."""
+    try:
+        headers = await _forward_headers(request)
+        async with httpx.AsyncClient() as client:
+            response = await client.delete(
+                f"{TRIP_SERVICE_URL}/trips/{trip_id}",
+                headers=headers,
+                timeout=10.0,
+            )
+            if response.status_code >= 400:
+                return JSONResponse(status_code=response.status_code, content=response.json())
+            return response.json()
+    except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="trip-service").inc()
+        logger.error("Trip service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Trip service unavailable")
+
+
 # ============================================================================
 # Booking Proxy Endpoints
 # ============================================================================
@@ -433,6 +454,47 @@ async def list_bookings(
     except httpx.HTTPError as e:
         metrics.downstream_errors.labels(target_service="booking-service").inc()
         logger.error("Booking service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Booking service unavailable")
+
+
+@app.post("/bookings/{booking_id}/hangup")
+async def hangup_booking(booking_id: str, request: Request):
+    """Hang up an active call for a booking."""
+    set_request_id(request.headers.get("X-Request-ID", str(uuid.uuid4())))
+    try:
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{BOOKING_SERVICE_URL}/bookings/{booking_id}/hangup",
+                headers={"X-Request-ID": get_request_id()},
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            return response.json()
+    except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="booking-service").inc()
+        logger.error("Booking service error", extra={"error": str(e)})
+        raise HTTPException(status_code=502, detail="Booking service unavailable")
+
+
+@app.post("/webhooks/retell")
+async def retell_webhook(request: Request):
+    """Forward Retell AI webhooks to booking service."""
+    set_request_id(request.headers.get("X-Request-ID", str(uuid.uuid4())))
+    try:
+        body = await request.json()
+        async with httpx.AsyncClient() as client:
+            response = await client.post(
+                f"{BOOKING_SERVICE_URL}/webhooks/retell",
+                json=body,
+                headers={"X-Request-ID": get_request_id()},
+                timeout=30.0,
+            )
+            response.raise_for_status()
+            metrics.webhooks_received.inc()
+            return response.json()
+    except httpx.HTTPError as e:
+        metrics.downstream_errors.labels(target_service="booking-service").inc()
+        logger.error("Webhook forwarding failed", extra={"error": str(e)})
         raise HTTPException(status_code=502, detail="Booking service unavailable")
 
 

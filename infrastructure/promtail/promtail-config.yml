@@ -17,6 +17,10 @@ scrape_configs:
           - name: label
             values: ["com.docker.compose.project=heyatlas-core"]
     relabel_configs:
+      # Add job label so Grafana queries using {job="heyatlas-containers"} work
+      - target_label: job
+        replacement: heyatlas-containers
+
       # Use the container name as the service label
       - source_labels: [__meta_docker_container_name]
         regex: /(.*)
