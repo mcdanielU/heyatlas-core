@@ -1,0 +1,277 @@
+{
+  "title": "HeyAtlas Observability",
+  "uid": "heyatlas-main",
+  "schemaVersion": 38,
+  "version": 1,
+  "refresh": "30s",
+  "time": { "from": "now-1h", "to": "now" },
+  "tags": ["heyatlas"],
+  "panels": [
+    {
+      "id": 1,
+      "type": "row",
+      "title": "Traffic & Errors",
+      "gridPos": { "x": 0, "y": 0, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 2,
+      "title": "Request Rate (req/s)",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 1, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum(rate(http_requests_total[1m])) by (handler)",
+          "legendFormat": "{{handler}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps", "color": { "mode": "palette-classic" } }
+      }
+    },
+    {
+      "id": 3,
+      "title": "Error Rate (4xx + 5xx)",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 1, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "expr": "sum(rate(http_requests_total{status_code=~\"4..|5..\"}[1m])) by (handler, status_code)",
+          "legendFormat": "{{status_code}} {{handler}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "reqps", "color": { "fixedColor": "red", "mode": "fixed" } }
+      }
+    },
+    {
+      "id": 4,
+      "title": "p95 Request Latency",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 1, "w": 8, "h": 8 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(http_request_duration_seconds_bucket[5m])) by (le, handler))",
+          "legendFormat": "p95 {{handler}}"
+        }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "s", "color": { "mode": "palette-classic" } }
+      }
+    },
+    {
+      "id": 5,
+      "type": "row",
+      "title": "Business Events",
+      "gridPos": { "x": 0, "y": 9, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 6,
+      "title": "User Signups",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 10, "w": 4, "h": 4 },
+      "targets": [
+        { "expr": "increase(heyatlas_user_signups_total[24h])", "legendFormat": "Signups (24h)" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "color": { "fixedColor": "green", "mode": "fixed" } }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 7,
+      "title": "User Logins",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 4, "y": 10, "w": 4, "h": 4 },
+      "targets": [
+        { "expr": "increase(heyatlas_user_logins_total[24h])", "legendFormat": "Logins (24h)" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "color": { "fixedColor": "blue", "mode": "fixed" } }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 8,
+      "title": "Auth Failures",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 10, "w": 4, "h": 4 },
+      "targets": [
+        { "expr": "increase(heyatlas_auth_failures_total[24h])", "legendFormat": "Failures (24h)" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "color": { "fixedColor": "red", "mode": "fixed" } }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 9,
+      "title": "Trips Created",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 10, "w": 4, "h": 4 },
+      "targets": [
+        { "expr": "increase(heyatlas_trips_created_total[24h])", "legendFormat": "Trips (24h)" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "color": { "fixedColor": "purple", "mode": "fixed" } }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 10,
+      "title": "Bookings Created",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 10, "w": 4, "h": 4 },
+      "targets": [
+        { "expr": "increase(heyatlas_bookings_created_total[24h])", "legendFormat": "Bookings (24h)" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "color": { "fixedColor": "orange", "mode": "fixed" } }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 11,
+      "title": "Calls Confirmed",
+      "type": "stat",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 20, "y": 10, "w": 4, "h": 4 },
+      "targets": [
+        { "expr": "increase(heyatlas_calls_completed_total{outcome=\"confirmed\"}[24h])", "legendFormat": "Confirmed (24h)" }
+      ],
+      "fieldConfig": {
+        "defaults": { "unit": "short", "color": { "fixedColor": "green", "mode": "fixed" } }
+      },
+      "options": { "reduceOptions": { "calcs": ["lastNotNull"] }, "colorMode": "background" }
+    },
+    {
+      "id": 12,
+      "type": "row",
+      "title": "AI / LLM",
+      "gridPos": { "x": 0, "y": 14, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 13,
+      "title": "DeepSeek Success vs Failure",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 15, "w": 12, "h": 7 },
+      "targets": [
+        {
+          "expr": "increase(heyatlas_ai_calls_total[5m])",
+          "legendFormat": "{{provider}} {{status}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short" } }
+    },
+    {
+      "id": 14,
+      "title": "DeepSeek p95 Latency",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 12, "y": 15, "w": 12, "h": 7 },
+      "targets": [
+        {
+          "expr": "histogram_quantile(0.95, sum(rate(heyatlas_ai_call_duration_seconds_bucket[5m])) by (le, provider))",
+          "legendFormat": "p95 {{provider}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "s" } }
+    },
+    {
+      "id": 15,
+      "title": "Itinerary Generation: AI vs Fallback",
+      "type": "piechart",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 0, "y": 22, "w": 8, "h": 7 },
+      "targets": [
+        {
+          "expr": "sum(heyatlas_itineraries_generated_total) by (source)",
+          "legendFormat": "{{source}}"
+        }
+      ]
+    },
+    {
+      "id": 16,
+      "title": "Rate Limit Hits",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 8, "y": 22, "w": 8, "h": 7 },
+      "targets": [
+        { "expr": "increase(heyatlas_rate_limit_hits_total[1m])", "legendFormat": "Rate limit hits/min" }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "fixedColor": "yellow", "mode": "fixed" } } }
+    },
+    {
+      "id": 17,
+      "title": "Downstream Service Errors",
+      "type": "timeseries",
+      "datasource": { "uid": "prometheus" },
+      "gridPos": { "x": 16, "y": 22, "w": 8, "h": 7 },
+      "targets": [
+        {
+          "expr": "increase(heyatlas_downstream_errors_total[1m])",
+          "legendFormat": "{{target_service}}"
+        }
+      ],
+      "fieldConfig": { "defaults": { "unit": "short", "color": { "fixedColor": "red", "mode": "fixed" } } }
+    },
+    {
+      "id": 18,
+      "type": "row",
+      "title": "Logs",
+      "gridPos": { "x": 0, "y": 29, "w": 24, "h": 1 },
+      "collapsed": false
+    },
+    {
+      "id": 19,
+      "title": "ERROR Logs — All Services",
+      "type": "logs",
+      "datasource": { "uid": "loki" },
+      "gridPos": { "x": 0, "y": 30, "w": 24, "h": 10 },
+      "targets": [
+        {
+          "expr": "{job=\"heyatlas-containers\", level=\"ERROR\"}",
+          "legendFormat": ""
+        }
+      ],
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showTime": true,
+        "wrapLogMessage": true
+      }
+    },
+    {
+      "id": 20,
+      "title": "All Logs — Live Stream",
+      "type": "logs",
+      "datasource": { "uid": "loki" },
+      "gridPos": { "x": 0, "y": 40, "w": 24, "h": 10 },
+      "targets": [
+        {
+          "expr": "{job=\"heyatlas-containers\"}",
+          "legendFormat": ""
+        }
+      ],
+      "options": {
+        "dedupStrategy": "none",
+        "enableLogDetails": true,
+        "prettifyLogMessage": true,
+        "showTime": true,
+        "wrapLogMessage": true
+      }
+    }
+  ]
+}

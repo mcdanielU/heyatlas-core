@@ -1,0 +1,48 @@
+server:
+  http_listen_port: 9080
+  grpc_listen_port: 0
+
+positions:
+  filename: /tmp/positions.yaml
+
+clients:
+  - url: http://loki:3100/loki/api/v1/push
+
+scrape_configs:
+  - job_name: heyatlas-containers
+    docker_sd_configs:
+      - host: unix:///var/run/docker.sock
+        refresh_interval: 5s
+        filters:
+          - name: label
+            values: ["com.docker.compose.project=heyatlas-core"]
+    relabel_configs:
+      # Use the container name as the service label
+      - source_labels: [__meta_docker_container_name]
+        regex: /(.*)
+        target_label: service
+
+      # Keep the container label for easy filtering
+      - source_labels: [__meta_docker_container_name]
+        target_label: container
+
+    pipeline_stages:
+      # Parse JSON logs emitted by our Python services
+      - json:
+          expressions:
+            level: level
+            service: service
+            request_id: request_id
+            message: message
+
+      # Promote parsed fields as Loki labels (kept small for index efficiency)
+      - labels:
+          level:
+          service:
+
+      # Use the JSON timestamp as the log timestamp
+      - timestamp:
+          source: timestamp
+          format: RFC3339Nano
+          fallback_formats:
+            - RFC3339
