@@ -289,51 +289,51 @@ Trip Details:
             prompt += f"- Pace preference: {prefs.pace}\n"
 
     prompt += """
-Return your response as valid JSON with this exact structure:
+Return ONLY valid JSON (no markdown, no explanation) with this structure:
 {
-  "summary": "A brief 2-3 sentence summary of the trip",
+  "summary": "One sentence summary",
   "highlights": ["highlight1", "highlight2", "highlight3"],
   "days": [
     {
       "day_number": 1,
       "date": "YYYY-MM-DD",
-      "title": "Short title for the day",
+      "title": "Day title",
       "activities": [
         {
           "time": "09:00",
-          "name": "Activity Name",
-          "description": "Brief description",
-          "location": "Address or area",
+          "name": "Activity",
+          "description": "One sentence description",
+          "location": "Location",
           "bookable": false,
-          "estimated_cost": "$XX"
+          "estimated_cost": "$X"
         }
       ],
       "meals": [
         {
           "time": "12:00",
-          "name": "Lunch",
-          "cuisine": "Type of cuisine",
-          "restaurant": "Restaurant Name",
-          "location": "Address or area",
+          "name": "Meal",
+          "cuisine": "Cuisine",
+          "restaurant": "Name",
+          "location": "Location",
           "bookable": true,
-          "phone": "+1234567890",
-          "estimated_cost": "$XX per person"
+          "phone": "+1-234-567-8900",
+          "estimated_cost": "$X"
         }
       ],
-      "notes": "Optional tips for the day"
+      "notes": "One line tip"
     }
   ],
-  "estimated_total_cost": "$XXX - $XXX per person",
+  "estimated_total_cost": "$X-$X",
   "packing_tips": ["tip1", "tip2"],
   "travel_tips": ["tip1", "tip2"]
 }
 
-Important:
-- Include realistic restaurant names with phone numbers for bookable venues
-- Mark restaurants and key activities as bookable=true
-- Provide estimated costs appropriate to the budget level
-- Ensure activities match the stated interests and pace
-- Return ONLY valid JSON, no markdown or extra text
+CRITICAL REQUIREMENTS:
+- Keep descriptions and names SHORT (1-2 words max)
+- Only 2-3 activities per day max
+- Only 1-2 meals per day max
+- Return ONLY the JSON object, nothing else
+- Do not include ```json fences or any text outside the JSON
 """
     return prompt
 
