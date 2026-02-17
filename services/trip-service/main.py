@@ -291,19 +291,20 @@ Trip Details:
     prompt += """
 Return ONLY valid JSON (no markdown, no explanation) with this structure:
 {
-  "summary": "One sentence summary",
+  "summary": "2-3 sentence vivid summary of the trip",
   "highlights": ["highlight1", "highlight2", "highlight3"],
   "days": [
     {
       "day_number": 1,
       "date": "YYYY-MM-DD",
-      "title": "Day title",
+      "title": "Evocative day title",
       "activities": [
         {
           "time": "09:00",
-          "name": "Activity",
-          "description": "One sentence description",
-          "location": "Location",
+          "name": "Activity name",
+          "description": "2-3 sentences: What you'll do, why it's special, what makes it memorable",
+          "image_keywords": "3-4 keywords for finding beautiful images (e.g., 'mountain sunrise hiking landscape')",
+          "location": "Full address or area name",
           "bookable": false,
           "estimated_cost": "$X"
         }
@@ -311,31 +312,69 @@ Return ONLY valid JSON (no markdown, no explanation) with this structure:
       "meals": [
         {
           "time": "12:00",
-          "name": "Meal",
-          "cuisine": "Cuisine",
-          "restaurant": "Name",
-          "location": "Location",
+          "name": "Meal type",
+          "cuisine": "Cuisine style",
+          "restaurant": "Restaurant name (real, not generic)",
+          "description": "2-3 sentences: What you'll eat, ambiance, why it's worth visiting",
+          "image_keywords": "3-4 keywords for food images",
+          "location": "Full address",
           "bookable": true,
           "phone": "+1-234-567-8900",
-          "estimated_cost": "$X"
+          "estimated_cost": "$X per person"
         }
       ],
-      "notes": "One line tip"
+      "notes": "2-3 sentences of insider tips and local advice"
     }
   ],
-  "estimated_total_cost": "$X-$X",
-  "packing_tips": ["tip1", "tip2"],
-  "travel_tips": ["tip1", "tip2"]
+  "estimated_total_cost": "$X-$X per person",
+  "packing_tips": ["specific tip with reason", "tip with reason"],
+  "travel_tips": ["specific local knowledge or insider tip", "practical advice"]
 }
 
 CRITICAL REQUIREMENTS:
-- Keep descriptions and names SHORT (1-2 words max)
-- Only 2-3 activities per day max
-- Only 1-2 meals per day max
+- Descriptions should be VIVID and EVOCATIVE (2-3 sentences each)
+- Include real restaurant and activity names
+- image_keywords should describe what a beautiful photo would show
+- Travel tips should be specific, not generic
+- Packing tips should explain why each item matters
 - Return ONLY the JSON object, nothing else
 - Do not include ```json fences or any text outside the JSON
 """
     return prompt
+
+
+def get_image_url(keywords: str) -> str:
+    """Generate a beautiful image URL from keywords using Unsplash API."""
+    # Unsplash provides free, high-quality stock photos
+    # Format: https://source.unsplash.com/{width}x{height}?{search_params}
+    search_query = keywords.replace(" ", "+").strip()
+    # Use 800x500 aspect ratio for activity cards, with search keywords
+    return f"https://source.unsplash.com/800x500/?{search_query}"
+
+
+def enrich_itinerary_with_images(itinerary: Dict[str, Any]) -> Dict[str, Any]:
+    """Add image URLs to activities and meals based on keywords."""
+    if not itinerary or "days" not in itinerary:
+        return itinerary
+
+    for day in itinerary.get("days", []):
+        # Add images to activities
+        for activity in day.get("activities", []):
+            if "image_keywords" in activity:
+                activity["image_url"] = get_image_url(activity["image_keywords"])
+            else:
+                # Fallback if no keywords provided
+                activity["image_url"] = get_image_url(activity.get("name", "travel destination"))
+
+        # Add images to meals
+        for meal in day.get("meals", []):
+            if "image_keywords" in meal:
+                meal["image_url"] = get_image_url(meal["image_keywords"])
+            else:
+                # Fallback if no keywords provided
+                meal["image_url"] = get_image_url(f"{meal.get('cuisine', 'food')}")
+
+    return itinerary
 
 
 async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
@@ -589,6 +628,9 @@ async def generate_itinerary(trip_id: str, trip_data: TripCreate):
 
         if not itinerary:
             itinerary = generate_fallback_itinerary(trip_data)
+        else:
+            # Enrich with beautiful images
+            itinerary = enrich_itinerary_with_images(itinerary)
 
         async with get_db() as db:
             await db.execute(
