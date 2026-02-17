@@ -398,8 +398,15 @@ async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
             start_idx = content.find("{")
             end_idx = content.rfind("}")
             if start_idx != -1 and end_idx != -1 and start_idx < end_idx:
-                logger.warning("Extracting JSON from potentially junk-surrounded response", extra={"start": start_idx, "end": end_idx, "content_length": len(content)})
+                logger.warning("Extracting JSON from junk-surrounded response", extra={
+                    "start": start_idx,
+                    "end": end_idx,
+                    "content_length": len(content),
+                    "before_json": repr(content[:start_idx]),
+                    "after_json": repr(content[end_idx+1:])
+                })
                 content = content[start_idx:end_idx + 1]
+                logger.info("After extraction", extra={"length": len(content), "first_50": content[:50], "last_50": content[-50:]})
 
         # Try to parse JSON, and if it fails due to incomplete structures, fix it
         itinerary = None
@@ -407,7 +414,14 @@ async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
             itinerary = json.loads(content)
             logger.info("JSON parsed successfully on first try")
         except json.JSONDecodeError as incomplete_error:
-            logger.warning("Initial JSON parse failed, attempting to fix incomplete structures", extra={"error": str(incomplete_error), "last_50_chars": repr(content[-50:])})
+            logger.warning("Initial JSON parse failed", extra={
+                "error": str(incomplete_error),
+                "pos": incomplete_error.pos,
+                "line": incomplete_error.lineno,
+                "col": incomplete_error.colno,
+                "last_100": repr(content[-100:]),
+                "around_error": repr(content[max(0, incomplete_error.pos-50):min(len(content), incomplete_error.pos+50)])
+            })
 
             content_fixed = content.rstrip()
 
@@ -438,7 +452,27 @@ async def call_deepseek(prompt: str) -> Optional[Dict[str, Any]]:
                 itinerary = json.loads(content_fixed)
                 logger.info("✓ Successfully parsed fixed JSON!")
             except json.JSONDecodeError as e:
-                logger.error("✗ Failed to parse even after fixing", extra={"error": str(e), "pos": e.pos})
+                logger.error("✗ Failed to parse even after fixing", extra={
+                    "error": str(e),
+                    "pos": e.pos,
+                    "line": e.lineno,
+                    "col": e.colno,
+                    "around_error": repr(content_fixed[max(0, e.pos-50):min(len(content_fixed), e.pos+50)])
+                })
+                # Save the problematic response for inspection
+                import time
+                debug_dir = "/app/debug"
+                import os
+                os.makedirs(debug_dir, exist_ok=True)
+                timestamp = int(time.time() * 1000)
+                debug_file = f"{debug_dir}/response_{timestamp}.json"
+                try:
+                    with open(debug_file, 'w') as f:
+                        f.write(f"ORIGINAL (length={len(content)}):\n{content}\n\n")
+                        f.write(f"FIXED (length={len(content_fixed)}):\n{content_fixed}\n")
+                    logger.info(f"Saved debug response to {debug_file}")
+                except:
+                    pass
                 itinerary = None
 
         # Record metrics and return
