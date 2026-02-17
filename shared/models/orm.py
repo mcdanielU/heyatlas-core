@@ -19,8 +19,8 @@ class UserORM(Base):
     email = Column(String(255), unique=True, nullable=False, index=True)
     name = Column(String(255))
     password_hash = Column(String(512), nullable=True)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     trips = relationship("TripORM", back_populates="user", cascade="all, delete-orphan")
 
@@ -37,8 +37,8 @@ class TripORM(Base):
     preferences = Column(JSON, nullable=True)
     itinerary = Column(JSON, nullable=True)
     status = Column(String(50), default="planning")
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     user = relationship("UserORM", back_populates="trips")
     bookings = relationship("BookingORM", back_populates="trip", cascade="all, delete-orphan")
@@ -59,8 +59,8 @@ class BookingORM(Base):
     confirmation_number = Column(String(100))
     call_recording_url = Column(Text)
     notes = Column(Text)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
-    updated_at = Column(DateTime, default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    updated_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
 
     trip = relationship("TripORM", back_populates="bookings")
     call_logs = relationship("CallLogORM", back_populates="booking", cascade="all, delete-orphan")
@@ -76,6 +76,6 @@ class CallLogORM(Base):
     status = Column(String(50))
     transcript = Column(Text)
     recording_url = Column(Text)
-    created_at = Column(DateTime, default=lambda: datetime.now(timezone.utc))
+    created_at = Column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
 
     booking = relationship("BookingORM", back_populates="call_logs")
