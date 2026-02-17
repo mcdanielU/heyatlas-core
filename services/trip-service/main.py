@@ -21,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, update
 from openai import AsyncOpenAI
 from prometheus_fastapi_instrumentator import Instrumentator
+import httpx
 
 import sys
 sys.path.append('/app/../..')
@@ -82,8 +83,15 @@ MAX_TOKENS = int(os.getenv("DEEPSEEK_MAX_TOKENS", "2500"))
 TEMPERATURE = float(os.getenv("DEEPSEEK_TEMPERATURE", "0.7"))
 
 deepseek_client: Optional[AsyncOpenAI] = None
+deepseek_http_client: Optional[httpx.AsyncClient] = None
 if DEEPSEEK_API_KEY and DEEPSEEK_API_KEY != "your-deepseek-api-key-here":
-    deepseek_client = AsyncOpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL)
+    # Create custom httpx client with extended timeouts for streaming long responses
+    # Use separate read timeout for streaming (None = no limit), connection timeout 10s
+    deepseek_http_client = httpx.AsyncClient(
+        timeout=httpx.Timeout(10.0, read=None),  # 10s connection timeout, unlimited read timeout
+        limits=httpx.Limits(max_connections=100, max_keepalive_connections=20)
+    )
+    deepseek_client = AsyncOpenAI(api_key=DEEPSEEK_API_KEY, base_url=DEEPSEEK_BASE_URL, http_client=deepseek_http_client)
 
 
 @app.on_event("startup")
@@ -96,6 +104,8 @@ async def startup():
 async def shutdown():
     await redis_client.disconnect()
     await engine.dispose()
+    if deepseek_http_client:
+        await deepseek_http_client.aclose()
 
 
 # ============================================================================
