@@ -5,17 +5,17 @@ import { useRouter } from "next/navigation";
 import { createTrip } from "@/lib/api";
 import Navbar from "@/components/Navbar";
 
-const INTEREST_OPTIONS = [
-  "Food & Dining",
-  "Culture & History",
-  "Architecture",
-  "Nature & Outdoors",
-  "Nightlife",
-  "Shopping",
-  "Art & Museums",
-  "Beach & Water",
-  "Adventure & Sports",
-  "Local Experiences",
+const INTERESTS = [
+  { label: "Food & Dining", icon: "🍽️" },
+  { label: "Culture & History", icon: "🏛️" },
+  { label: "Architecture", icon: "🏙️" },
+  { label: "Nature & Outdoors", icon: "🌿" },
+  { label: "Nightlife", icon: "🎶" },
+  { label: "Shopping", icon: "🛍️" },
+  { label: "Art & Museums", icon: "🎨" },
+  { label: "Beach & Water", icon: "🏖️" },
+  { label: "Adventure & Sports", icon: "⛷️" },
+  { label: "Local Experiences", icon: "🗺️" },
 ];
 
 export default function PlanPage() {
@@ -33,13 +33,8 @@ export default function PlanPage() {
   const [pace, setPace] = useState("moderate");
   const [dietary, setDietary] = useState("");
 
-  const toggleInterest = (interest: string) => {
-    setInterests((prev) =>
-      prev.includes(interest)
-        ? prev.filter((i) => i !== interest)
-        : [...prev, interest]
-    );
-  };
+  const toggleInterest = (i: string) =>
+    setInterests((prev) => prev.includes(i) ? prev.filter((x) => x !== i) : [...prev, i]);
 
   const handleSubmit = async () => {
     setError("");
@@ -54,9 +49,7 @@ export default function PlanPage() {
           interests,
           budget,
           pace,
-          dietary_restrictions: dietary
-            ? dietary.split(",").map((d) => d.trim())
-            : [],
+          dietary_restrictions: dietary ? dietary.split(",").map((d) => d.trim()) : [],
         },
       });
       router.push(`/trip/${result.trip_id}`);
@@ -66,51 +59,56 @@ export default function PlanPage() {
     }
   };
 
+  const days = startDate && endDate
+    ? Math.round((new Date(endDate).getTime() - new Date(startDate).getTime()) / 86400000) + 1
+    : null;
+
   return (
-    <div className="min-h-screen bg-white">
+    <div className="min-h-screen bg-[#fafaf9]">
       <Navbar />
-      <div className="max-w-2xl mx-auto px-6 pt-12 pb-20">
-        <div className="mb-10">
-          <h1 className="text-3xl font-bold text-gray-900 mb-2">
-            Plan your trip
-          </h1>
-          <p className="text-gray-500">
-            Tell us about your dream trip and we&apos;ll create the perfect itinerary.
+      <div className="max-w-xl mx-auto px-6 pt-12 pb-24">
+
+        {/* Header */}
+        <div className="mb-8">
+          <h1 className="text-2xl font-bold text-[#0f0f0e] tracking-tight mb-1">Plan your trip</h1>
+          <p className="text-sm text-[#737370]">
+            Tell us about your dream trip and we'll create the perfect itinerary.
           </p>
         </div>
 
-        {/* Progress */}
-        <div className="flex gap-2 mb-10">
+        {/* Progress bar */}
+        <div className="flex gap-1.5 mb-10">
           {[1, 2, 3].map((s) => (
             <div
               key={s}
-              className={`h-1 flex-1 rounded-full transition-colors duration-300 ${
-                s <= step ? "bg-gray-900" : "bg-gray-200"
+              className={`h-1 flex-1 rounded-full transition-all duration-300 ${
+                s <= step ? "bg-[#0f0f0e]" : "bg-[#e8e8e5]"
               }`}
             />
           ))}
         </div>
 
-        {/* Step 1: Destination & Dates */}
+        {/* Step 1 */}
         {step === 1 && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Where do you want to go?
+              <label className="block text-xs font-medium text-[#737370] mb-1.5 uppercase tracking-widest">
+                Where to?
               </label>
               <input
                 type="text"
                 value={destination}
                 onChange={(e) => setDestination(e.target.value)}
-                className="input-field text-lg"
+                className="input-field text-base"
                 placeholder="Paris, Tokyo, New York..."
+                autoFocus
               />
             </div>
 
-            <div className="grid grid-cols-2 gap-4">
+            <div className="grid grid-cols-2 gap-3">
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                  Start date
+                <label className="block text-xs font-medium text-[#737370] mb-1.5 uppercase tracking-widest">
+                  From
                 </label>
                 <input
                   type="date"
@@ -120,8 +118,8 @@ export default function PlanPage() {
                 />
               </div>
               <div>
-                <label className="block text-sm font-medium text-gray-700 mb-2">
-                  End date
+                <label className="block text-xs font-medium text-[#737370] mb-1.5 uppercase tracking-widest">
+                  To
                 </label>
                 <input
                   type="date"
@@ -132,169 +130,157 @@ export default function PlanPage() {
               </div>
             </div>
 
+            {days && days > 0 && (
+              <p className="text-xs text-[#737370] text-center">
+                {days} {days === 1 ? "day" : "days"}
+              </p>
+            )}
+
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Number of travelers
+              <label className="block text-xs font-medium text-[#737370] mb-3 uppercase tracking-widest">
+                Travelers
               </label>
               <div className="flex items-center gap-4">
                 <button
                   onClick={() => setNumTravelers(Math.max(1, numTravelers - 1))}
-                  className="w-10 h-10 rounded-lg border border-gray-200 flex items-center justify-center
-                             text-gray-600 hover:bg-gray-50 transition-colors"
+                  className="w-9 h-9 rounded-xl border border-[#e8e8e5] bg-white flex items-center justify-center
+                    text-[#737370] hover:bg-[#fafaf9] hover:border-[#d4d4d0] transition-all text-lg font-light"
                 >
-                  -
+                  −
                 </button>
-                <span className="text-xl font-medium text-gray-900 w-8 text-center">
-                  {numTravelers}
-                </span>
+                <span className="text-xl font-semibold text-[#0f0f0e] w-6 text-center">{numTravelers}</span>
                 <button
-                  onClick={() =>
-                    setNumTravelers(Math.min(20, numTravelers + 1))
-                  }
-                  className="w-10 h-10 rounded-lg border border-gray-200 flex items-center justify-center
-                             text-gray-600 hover:bg-gray-50 transition-colors"
+                  onClick={() => setNumTravelers(Math.min(20, numTravelers + 1))}
+                  className="w-9 h-9 rounded-xl border border-[#e8e8e5] bg-white flex items-center justify-center
+                    text-[#737370] hover:bg-[#fafaf9] hover:border-[#d4d4d0] transition-all text-lg font-light"
                 >
                   +
                 </button>
+                <span className="text-sm text-[#737370]">
+                  {numTravelers === 1 ? "person" : "people"}
+                </span>
               </div>
             </div>
 
             <button
               onClick={() => setStep(2)}
               disabled={!destination || !startDate || !endDate}
-              className="btn-primary w-full disabled:opacity-50 disabled:cursor-not-allowed"
+              className="btn-primary w-full py-3 rounded-xl"
             >
               Continue
             </button>
           </div>
         )}
 
-        {/* Step 2: Preferences */}
+        {/* Step 2 */}
         {step === 2 && (
           <div className="space-y-8">
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-3">
-                What are you interested in?
+              <label className="block text-xs font-medium text-[#737370] mb-3 uppercase tracking-widest">
+                What are you into?
               </label>
               <div className="flex flex-wrap gap-2">
-                {INTEREST_OPTIONS.map((interest) => (
+                {INTERESTS.map(({ label, icon }) => (
                   <button
-                    key={interest}
-                    onClick={() => toggleInterest(interest)}
-                    className={`px-4 py-2 rounded-full text-sm font-medium transition-all duration-200 ${
-                      interests.includes(interest)
-                        ? "bg-gray-900 text-white"
-                        : "bg-gray-100 text-gray-600 hover:bg-gray-200"
+                    key={label}
+                    onClick={() => toggleInterest(label)}
+                    className={`flex items-center gap-1.5 px-3.5 py-2 rounded-xl text-sm font-medium
+                      transition-all duration-150 border ${
+                      interests.includes(label)
+                        ? "bg-[#0f0f0e] text-white border-[#0f0f0e]"
+                        : "bg-white text-[#737370] border-[#e8e8e5] hover:border-[#d4d4d0] hover:text-[#0f0f0e]"
                     }`}
                   >
-                    {interest}
+                    <span>{icon}</span>
+                    {label}
                   </button>
                 ))}
               </div>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-3">
-                Budget level
-              </label>
-              <div className="grid grid-cols-3 gap-3">
+              <label className="block text-xs font-medium text-[#737370] mb-3 uppercase tracking-widest">Budget</label>
+              <div className="grid grid-cols-3 gap-2.5">
                 {[
-                  { value: "budget", label: "Budget", desc: "Save where possible" },
-                  { value: "moderate", label: "Moderate", desc: "Best value" },
-                  { value: "luxury", label: "Luxury", desc: "Spare no expense" },
-                ].map((opt) => (
+                  { v: "budget", l: "Budget", d: "Save where possible" },
+                  { v: "moderate", l: "Moderate", d: "Best value" },
+                  { v: "luxury", l: "Luxury", d: "Spare no expense" },
+                ].map((o) => (
                   <button
-                    key={opt.value}
-                    onClick={() => setBudget(opt.value)}
-                    className={`p-4 rounded-lg border text-left transition-all duration-200 ${
-                      budget === opt.value
-                        ? "border-gray-900 bg-gray-50"
-                        : "border-gray-200 hover:border-gray-300"
+                    key={o.v}
+                    onClick={() => setBudget(o.v)}
+                    className={`p-4 rounded-xl border text-left transition-all duration-150 ${
+                      budget === o.v
+                        ? "border-[#0f0f0e] bg-[#0f0f0e] text-white"
+                        : "border-[#e8e8e5] bg-white hover:border-[#d4d4d0]"
                     }`}
                   >
-                    <span className="block font-medium text-gray-900">
-                      {opt.label}
+                    <span className={`block text-sm font-semibold mb-0.5 ${budget === o.v ? "text-white" : "text-[#0f0f0e]"}`}>
+                      {o.l}
                     </span>
-                    <span className="text-sm text-gray-500">{opt.desc}</span>
+                    <span className={`text-xs ${budget === o.v ? "text-white/70" : "text-[#737370]"}`}>{o.d}</span>
                   </button>
                 ))}
               </div>
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-3">
-                Trip pace
-              </label>
-              <div className="grid grid-cols-3 gap-3">
+              <label className="block text-xs font-medium text-[#737370] mb-3 uppercase tracking-widest">Pace</label>
+              <div className="grid grid-cols-3 gap-2.5">
                 {[
-                  { value: "relaxed", label: "Relaxed", desc: "Take it easy" },
-                  { value: "moderate", label: "Balanced", desc: "Mix of both" },
-                  { value: "packed", label: "Action-packed", desc: "See it all" },
-                ].map((opt) => (
+                  { v: "relaxed", l: "Relaxed", d: "Take it easy" },
+                  { v: "moderate", l: "Balanced", d: "Mix of both" },
+                  { v: "packed", l: "Action-packed", d: "See it all" },
+                ].map((o) => (
                   <button
-                    key={opt.value}
-                    onClick={() => setPace(opt.value)}
-                    className={`p-4 rounded-lg border text-left transition-all duration-200 ${
-                      pace === opt.value
-                        ? "border-gray-900 bg-gray-50"
-                        : "border-gray-200 hover:border-gray-300"
+                    key={o.v}
+                    onClick={() => setPace(o.v)}
+                    className={`p-4 rounded-xl border text-left transition-all duration-150 ${
+                      pace === o.v
+                        ? "border-[#0f0f0e] bg-[#0f0f0e] text-white"
+                        : "border-[#e8e8e5] bg-white hover:border-[#d4d4d0]"
                     }`}
                   >
-                    <span className="block font-medium text-gray-900">
-                      {opt.label}
+                    <span className={`block text-sm font-semibold mb-0.5 ${pace === o.v ? "text-white" : "text-[#0f0f0e]"}`}>
+                      {o.l}
                     </span>
-                    <span className="text-sm text-gray-500">{opt.desc}</span>
+                    <span className={`text-xs ${pace === o.v ? "text-white/70" : "text-[#737370]"}`}>{o.d}</span>
                   </button>
                 ))}
               </div>
             </div>
 
             <div className="flex gap-3">
-              <button onClick={() => setStep(1)} className="btn-secondary flex-1">
-                Back
-              </button>
-              <button onClick={() => setStep(3)} className="btn-primary flex-1">
-                Continue
-              </button>
+              <button onClick={() => setStep(1)} className="btn-secondary flex-1">Back</button>
+              <button onClick={() => setStep(3)} className="btn-primary flex-1">Continue</button>
             </div>
           </div>
         )}
 
-        {/* Step 3: Review & Submit */}
+        {/* Step 3 */}
         {step === 3 && (
-          <div className="space-y-6">
+          <div className="space-y-5">
             <div className="card">
-              <h3 className="font-semibold text-gray-900 mb-4">Trip Summary</h3>
-              <div className="space-y-3 text-sm">
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Destination</span>
-                  <span className="text-gray-900 font-medium">{destination}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Dates</span>
-                  <span className="text-gray-900">{startDate} to {endDate}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Travelers</span>
-                  <span className="text-gray-900">{numTravelers}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Budget</span>
-                  <span className="text-gray-900 capitalize">{budget}</span>
-                </div>
-                <div className="flex justify-between">
-                  <span className="text-gray-500">Pace</span>
-                  <span className="text-gray-900 capitalize">{pace}</span>
-                </div>
+              <h3 className="text-xs font-medium text-[#737370] uppercase tracking-widest mb-4">Trip Summary</h3>
+              <div className="space-y-3">
+                {[
+                  { l: "Destination", v: destination },
+                  { l: "Dates", v: `${startDate} → ${endDate}${days ? ` (${days} days)` : ""}` },
+                  { l: "Travelers", v: `${numTravelers} ${numTravelers === 1 ? "person" : "people"}` },
+                  { l: "Budget", v: budget.charAt(0).toUpperCase() + budget.slice(1) },
+                  { l: "Pace", v: pace === "moderate" ? "Balanced" : pace.charAt(0).toUpperCase() + pace.slice(1) },
+                ].map((r) => (
+                  <div key={r.l} className="flex justify-between items-center py-2 border-b border-[#e8e8e5] last:border-0">
+                    <span className="text-xs text-[#737370]">{r.l}</span>
+                    <span className="text-sm font-medium text-[#0f0f0e]">{r.v}</span>
+                  </div>
+                ))}
                 {interests.length > 0 && (
-                  <div className="pt-2">
-                    <span className="text-gray-500 block mb-2">Interests</span>
-                    <div className="flex flex-wrap gap-1">
+                  <div className="pt-1">
+                    <p className="text-xs text-[#737370] mb-2">Interests</p>
+                    <div className="flex flex-wrap gap-1.5">
                       {interests.map((i) => (
-                        <span
-                          key={i}
-                          className="px-2 py-1 bg-gray-100 text-gray-600 rounded text-xs"
-                        >
+                        <span key={i} className="px-2.5 py-1 bg-[#fafaf9] border border-[#e8e8e5] text-[#737370] rounded-lg text-xs">
                           {i}
                         </span>
                       ))}
@@ -305,34 +291,40 @@ export default function PlanPage() {
             </div>
 
             <div>
-              <label className="block text-sm font-medium text-gray-700 mb-2">
-                Dietary restrictions (optional)
+              <label className="block text-xs font-medium text-[#737370] mb-1.5 uppercase tracking-widest">
+                Dietary restrictions
+                <span className="normal-case ml-1 text-[#b0b0ac]">(optional)</span>
               </label>
               <input
                 type="text"
                 value={dietary}
                 onChange={(e) => setDietary(e.target.value)}
                 className="input-field"
-                placeholder="e.g. vegetarian, gluten-free"
+                placeholder="e.g. vegetarian, nut allergy"
               />
             </div>
 
             {error && (
-              <div className="bg-red-50 border border-red-100 text-red-600 text-sm p-3 rounded-lg">
+              <div className="flex items-center gap-2 bg-red-50 border border-red-100 text-red-600 text-xs p-3 rounded-xl">
+                <svg className="w-3.5 h-3.5 flex-shrink-0" fill="none" stroke="currentColor" viewBox="0 0 24 24">
+                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M12 8v4m0 4h.01M21 12a9 9 0 11-18 0 9 9 0 0118 0z" />
+                </svg>
                 {error}
               </div>
             )}
 
             <div className="flex gap-3">
-              <button onClick={() => setStep(2)} className="btn-secondary flex-1">
-                Back
-              </button>
-              <button
-                onClick={handleSubmit}
-                disabled={loading}
-                className="btn-primary flex-1 disabled:opacity-50"
-              >
-                {loading ? "Creating trip..." : "Generate Itinerary"}
+              <button onClick={() => setStep(2)} className="btn-secondary flex-1" disabled={loading}>Back</button>
+              <button onClick={handleSubmit} disabled={loading} className="btn-primary flex-1 py-3">
+                {loading ? (
+                  <span className="flex items-center gap-2">
+                    <svg className="animate-spin w-4 h-4" fill="none" viewBox="0 0 24 24">
+                      <circle className="opacity-25" cx="12" cy="12" r="10" stroke="currentColor" strokeWidth="4"/>
+                      <path className="opacity-75" fill="currentColor" d="M4 12a8 8 0 018-8V0C5.373 0 0 5.373 0 12h4z"/>
+                    </svg>
+                    Generating...
+                  </span>
+                ) : "Generate Itinerary ✦"}
               </button>
             </div>
           </div>

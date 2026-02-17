@@ -2,35 +2,54 @@
 @tailwind components;
 @tailwind utilities;
 
-@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&display=swap');
+
+:root {
+  --bg: #fafaf9;
+  --surface: #ffffff;
+  --border: #e8e8e5;
+  --text: #0f0f0e;
+  --text-muted: #737370;
+  --text-faint: #b0b0ac;
+}
+
+* { box-sizing: border-box; }
 
 body {
   font-family: 'Inter', system-ui, sans-serif;
-  background-color: #ffffff;
-  color: #111827;
+  background-color: var(--bg);
+  color: var(--text);
+  -webkit-font-smoothing: antialiased;
 }
 
 @layer components {
   .btn-primary {
-    @apply bg-gray-900 text-white px-6 py-3 rounded-lg font-medium
-           hover:bg-gray-800 transition-all duration-200 ease-in-out
-           focus:outline-none focus:ring-2 focus:ring-gray-400 focus:ring-offset-2;
+    @apply inline-flex items-center justify-center gap-2
+           bg-[#0f0f0e] text-white px-5 py-2.5 rounded-xl font-medium text-sm
+           hover:bg-[#2d2d2b] active:scale-[0.98]
+           transition-all duration-150
+           focus:outline-none focus:ring-2 focus:ring-[#0f0f0e]/20 focus:ring-offset-2
+           disabled:opacity-40 disabled:cursor-not-allowed disabled:active:scale-100;
   }
 
   .btn-secondary {
-    @apply border border-gray-300 text-gray-700 px-6 py-3 rounded-lg font-medium
-           hover:bg-gray-50 transition-all duration-200 ease-in-out
-           focus:outline-none focus:ring-2 focus:ring-gray-400 focus:ring-offset-2;
+    @apply inline-flex items-center justify-center gap-2
+           border border-[#e8e8e5] bg-white text-[#0f0f0e] px-5 py-2.5 rounded-xl font-medium text-sm
+           hover:bg-[#fafaf9] active:scale-[0.98]
+           transition-all duration-150
+           focus:outline-none focus:ring-2 focus:ring-[#0f0f0e]/10 focus:ring-offset-2
+           disabled:opacity-40 disabled:cursor-not-allowed;
   }
 
   .input-field {
-    @apply w-full px-4 py-3 border border-gray-200 rounded-lg
-           focus:outline-none focus:ring-2 focus:ring-gray-400 focus:border-transparent
-           placeholder-gray-400 bg-white text-gray-900 transition-all duration-200;
+    @apply w-full px-4 py-3 bg-white border border-[#e8e8e5] rounded-xl text-sm
+           text-[#0f0f0e] placeholder-[#b0b0ac]
+           focus:outline-none focus:ring-2 focus:ring-[#0f0f0e]/10 focus:border-[#0f0f0e]/30
+           transition-all duration-150;
   }
 
   .card {
-    @apply bg-white border border-gray-100 rounded-xl p-6
-           shadow-sm hover:shadow-md transition-shadow duration-200;
+    @apply bg-white border border-[#e8e8e5] rounded-2xl p-6
+           shadow-[0_1px_4px_rgba(0,0,0,0.04)];
   }
 }
